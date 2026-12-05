@@ -1,0 +1,8 @@
+# PredictX AI - Step 2 Python Dependencies (Python 3.12)
+# Pinned scikit-learn==1.8.0 matches the checked-in motor_fault_model.pkl artifact.
+scikit-learn==1.8.0
+numpy==2.5.5
+pandas==3.1.2
+scipy==1.18.1
+joblib==1.6.0
+pytest==9.2.0

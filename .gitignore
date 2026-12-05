@@ -1,0 +1,59 @@
+
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Downloaded reference repositories
+references/
+
+# Raw and downloaded datasets
+data/raw/
+data/external/
+data/downloads/
+
+# Generated simulation data
+data/simulated/
+data/generated/
+
+# Temporary files and logs
+*.log
+*.tmp
+temp/
+
+# IDE and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Build files
+build/
+dist/
+*.egg-info/
+
+# SQLite temporary files
+*.db-journal
+*.sqlite-journal
+

@@ -1,0 +1,31 @@
+{
+  "model_id": "multisensor_random_forest_v1",
+  "artifact_path": "references/multisensor_reference/Machine_Learning/motor_fault_model.pkl",
+  "sha256": "bfee7dcaedbf9a8ab781b48d0869e89434d3894bf4185c340db2ace9b7eaf738",
+  "size_bytes": 1090039,
+  "source_repository": "references/multisensor_reference",
+  "source_license": "MIT License (Copyright 2026 Aishik Tokdar)",
+  "training_script": "references/multisensor_reference/Machine_Learning/train_motor_model.py",
+  "training_dataset": "references/multisensor_reference/Machine_Learning/dataset.txt",
+  "dataset_sha256": "66ad6643e293369d362eb2bb5b9492f610a45d624880039bde326af3786bea4e",
+  "algorithm": "RandomForestClassifier",
+  "sklearn_version": "1.8.0",
+  "expected_features": [
+    "vib_rms",
+    "vib_mean",
+    "vib_std",
+    "current_rms",
+    "current_mean",
+    "current_std",
+    "rpm",
+    "temp_C"
+  ],
+  "expected_classes": [
+    "NORMAL",
+    "OVERCURRENT",
+    "OVERHEAT",
+    "STOPPED",
+    "UNBALANCE"
+  ],
+  "synthetic_augmentation_used": false
+}
