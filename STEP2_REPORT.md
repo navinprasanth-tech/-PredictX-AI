@@ -1,6 +1,6 @@
 # PredictX AI — Step 2 Implementation Report (`STEP2_REPORT.md`)
 
-**Scope Completed:** Step 2 Only — Isolated Python 3.12 environment, SHA-256 verified model loading, multi-sensor feature extraction, shared Random Forest inference wrapper, dynamic multi-motor registry & health engine, and unit tests.  
+**Scope Completed:** Step 2 & Step 2.5 — Isolated Python 3.12 environment, MIT license & portability packaging (`models/pretrained/`), SHA-256 verified model loading, multi-sensor feature extraction, shared Random Forest inference wrapper, dynamic multi-motor registry & health engine, and unit tests.  
 **Out-of-Scope (Deferred):** FastAPI backend, SQLite persistence, Streamlit dashboard, hardware serial DAQ, CWRU XGBoost integration, RUL prediction, and new model training. Reference repositories remain unmodified.
 
 ---
@@ -10,7 +10,10 @@
 | File | Purpose |
 | :--- | :--- |
 | `requirements.txt` | Pinned Step 2 Python 3.12 dependencies (`scikit-learn==1.8.0`, `numpy==2.5.5`, `pandas==3.1.2`, `scipy==1.18.1`, `joblib==1.6.0`, `pytest==9.2.0`). |
-| `model_manifest.json` | Provenance and SHA-256 manifest for `references/multisensor_reference/Machine_Learning/motor_fault_model.pkl` and `dataset.txt`. |
+| `model_manifest.json` | Provenance, MIT attribution, and SHA-256 manifest pointing to `models/pretrained/motor_fault_model.pkl`. |
+| `models/pretrained/motor_fault_model.pkl` | Portable copy (1,090,039 bytes) of the pretrained Random Forest artifact for GitHub deployment without `references/`. |
+| `models/pretrained/LICENSE` | Exact MIT License notice (`Copyright (c) 2026 Aishik Tokdar`) preserved alongside the redistributed artifact. |
+| `models/pretrained/ATTRIBUTION.md` | Upstream author, repository URL, MIT license, SHA-256, and dataset provenance record. |
 | `ml/__init__.py` | Package marker and public exports for `ml/` (`MotorRegistry`, `MotorBaseline`, `MotorHealthMonitor`, `SharedMotorInferenceEngine`, `MotorFaultPredictor`). |
 | `ml/feature_extraction/__init__.py` | Exports core 8-feature extractors, diagnostic extractors, and validation helpers. |
 | `ml/feature_extraction/vibration.py` | 100 Hz / 150-sample vibration magnitude + core RF stats (`vib_rms`, `vib_mean`, `vib_std`) and diagnostic metrics (peak, peak-to-peak, kurtosis, skewness, crest factor, FFT). |
@@ -62,11 +65,11 @@ Reproduces `references/multisensor_reference/Firmware/sensors.h` and `Machine_Le
 
 ## 4. Model Integration & Verification
 
-- **Artifact:** `references/multisensor_reference/Machine_Learning/motor_fault_model.pkl`
+- **Deployed Artifact:** `models/pretrained/motor_fault_model.pkl` (`DEFAULT_MODEL_PATH` in `ml/model_loader.py`), copied without modification from `references/multisensor_reference/Machine_Learning/motor_fault_model.pkl` under MIT License (`Copyright (c) 2026 Aishik Tokdar`).
 - **SHA-256:** `bfee7dcaedbf9a8ab781b48d0869e89434d3894bf4185c340db2ace9b7eaf738`
-- **Training Dataset SHA-256 (`dataset.txt`):** `66ad6643e293369d362eb2bb5b9492f610a45d624880039bde326af3786bea4e`
+- **Training Dataset Provenance (`dataset.txt`, not bundled):** `66ad6643e293369d362eb2bb5b9492f610a45d624880039bde326af3786bea4e`
 - **Verified Metadata (`training_metadata_` inside artifact):** `RandomForestClassifier(n_estimators=100, min_samples_leaf=2, random_state=42)` trained on 833 distinct real vectors (`NORMAL`: 532, `OVERCURRENT`: 110, `STOPPED`: 77, `UNBALANCE`: 68, `OVERHEAT`: 46) with `synthetic_augmentation` disabled.
-- **Safety Checks in `ml/model_loader.py`:** Verifies SHA-256 via `hmac.compare_digest` before calling `joblib.load()`, promotes `InconsistentVersionWarning` to an error, and enforces exact `feature_names_in_` and `classes_` contracts.
+- **Safety & Portability in `ml/model_loader.py`:** Resolves `artifact_path` relative to `manifest_path`'s parent directory (never referencing `references/`), verifies SHA-256 via `hmac.compare_digest` before calling `joblib.load()`, promotes `InconsistentVersionWarning` to an error, and enforces exact `feature_names_in_` and `classes_` contracts.
 
 ---
 
@@ -104,7 +107,7 @@ Command executed inside `.venv`:
 ```powershell
 d:\PredictX_AI\.venv\Scripts\python.exe -m pytest d:\PredictX_AI\tests -v
 ```
-Result: **25 passed in 3.78s** (`tests/test_dynamic_motors.py`: 7 passed covering registry add/remove, per-motor baselines, and 1, 4, 10, and 20 motors; `tests/test_feature_extraction.py`: 8 passed; `tests/test_health.py`: 5 passed; `tests/test_inference.py`: 5 passed).
+Result: **26 passed** (`tests/test_dynamic_motors.py`: 7 passed covering registry add/remove, per-motor baselines, and 1, 4, 10, and 20 motors; `tests/test_feature_extraction.py`: 8 passed; `tests/test_health.py`: 5 passed; `tests/test_inference.py`: 6 passed, including `test_standalone_github_deployment_without_references` verifying standalone loading and inference with zero `references/` directory).
 
 ---
 
@@ -115,3 +118,11 @@ Result: **25 passed in 3.78s** (`tests/test_dynamic_motors.py`: 7 passed coverin
 3. **Health Index Is Not RUL:** `health_index` and `maintenance_score` measure instantaneous/EMA condition deviation relative to thresholds, not remaining operating hours.
 4. **Cross-Repo `scikit-learn` Pinning Conflict (Unresolved for Future CWRU Integration):** Step 2 pins `scikit-learn==1.8.0` to match `motor_fault_model.pkl`. `references/bearing_reference` requires `scikit-learn==1.9.0` (for `cwru_anomaly_detector.pkl`) and `xgboost==3.4.1`, which remain unintegrated until a later step decides whether to isolate CWRU or retrain under one unified version.
 5. **No Live Hardware Calibration Pipeline Yet:** `sensors.h` current zero-offset calibration (unloaded 500-sample ADC offset) is assumed to occur upstream of `extract_current_core_features()`.
+
+---
+
+## 8. Step 2.5 — Model Portability & GitHub Deployment
+
+- **Redistribution Verification:** Confirmed `references/multisensor_reference/LICENSE` grants permissive MIT License rights (*"deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software"*) conditioned on retaining the copyright and permission notice (`Copyright (c) 2026 Aishik Tokdar`).
+- **Gitignore Compatibility:** `.gitignore` excludes `references/` while tracking `models/`. Placing only `motor_fault_model.pkl`, `LICENSE`, and `ATTRIBUTION.md` in `models/pretrained/` allows independent GitHub deployment without bundling external reference repositories.
+- **Zero-Reference Inference Proof:** `test_standalone_github_deployment_without_references` stages `models/pretrained/` and `model_manifest.json` into an isolated temporary directory without `references/`, verifies SHA-256 and license/attribution files, loads the estimator, and executes full feature extraction + inference.

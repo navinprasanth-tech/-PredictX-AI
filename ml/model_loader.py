@@ -18,6 +18,7 @@ from sklearn.exceptions import InconsistentVersionWarning
 from ml.feature_extraction.motor_features import RF_FEATURE_NAMES
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "pretrained" / "motor_fault_model.pkl"
 DEFAULT_MANIFEST_PATH = PROJECT_ROOT / "model_manifest.json"
 EXPECTED_CLASSES: tuple[str, ...] = (
     "NORMAL",
@@ -81,11 +82,15 @@ def load_motor_fault_model(
     """Verify SHA-256 digest and safely load the pretrained Random Forest model."""
     manifest = load_manifest(manifest_path)
 
-    resolved_model_path = (
-        Path(model_path)
-        if model_path is not None
-        else PROJECT_ROOT / str(manifest["artifact_path"])
-    )
+    if model_path is not None:
+        resolved_model_path = Path(model_path)
+    else:
+        artifact_rel = Path(str(manifest["artifact_path"]))
+        resolved_model_path = (
+            artifact_rel
+            if artifact_rel.is_absolute()
+            else Path(manifest_path).resolve().parent / artifact_rel
+        )
     if not resolved_model_path.is_file():
         raise ModelLoadError(f"Model artifact not found: {resolved_model_path}")
 
