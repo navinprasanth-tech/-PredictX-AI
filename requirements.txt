@@ -1,4 +1,4 @@
-# PredictX AI - Step 2 Python Dependencies (Python 3.12)
+# PredictX AI - Python 3.12 Dependencies
 # Pinned scikit-learn==1.8.0 matches the checked-in motor_fault_model.pkl artifact.
 scikit-learn==1.8.0
 numpy==2.5.5
@@ -6,3 +6,13 @@ pandas==3.1.2
 scipy==1.18.1
 joblib==1.6.0
 pytest==9.2.0
+
+# Step 5 Backend API Dependencies
+fastapi==0.165.2
+uvicorn==0.55.0
+pydantic==2.14.4
+httpx==0.29.0
+
+# Step 6 Streamlit Dashboard Dependencies
+streamlit==1.68.0
+plotly==7.2.0

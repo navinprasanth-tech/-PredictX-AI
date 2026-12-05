@@ -1,0 +1,262 @@
+"""FastAPI application factory, exception handlers, and HTTP routes for PredictX AI."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+import uvicorn
+from fastapi import APIRouter, Depends, FastAPI, Query, Request, status
+from fastapi.responses import JSONResponse
+
+from backend.config import Settings, get_settings
+from backend.database import DatabaseOperationError
+from backend.dependencies import get_backend_service
+from backend.schemas import (
+    BaselineResponse,
+    BaselineStartRequest,
+    FeatureReadingCreateRequest,
+    FleetOverviewResponse,
+    HealthReadinessResponse,
+    LatestMotorReadingResponse,
+    MotorCreateRequest,
+    MotorHistoryResponse,
+    MotorListResponse,
+    MotorResponse,
+    MotorUpdateRequest,
+    ReadingAnalysisResponse,
+    SensorReadingCreateRequest,
+)
+from backend.services import (
+    BaselineOperationError,
+    InactiveMotorError,
+    InvalidSensorInputError,
+    ModelNotReadyError,
+    MotorAlreadyExistsError,
+    PredictXBackendService,
+    UnknownMotorError,
+)
+
+
+def _error_payload(code: str, detail: str) -> dict[str, str]:
+    return {"error_code": code, "detail": detail}
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure a PredictX AI FastAPI application instance."""
+    cfg = settings if settings is not None else get_settings()
+    app = FastAPI(
+        title=cfg.app_name,
+        version=cfg.app_version,
+        description=(
+            "Local multi-motor predictive maintenance REST API integrating 8-feature Random Forest "
+            "fault classification, per-motor robust baselines, shared Isolation Forest anomaly detection, "
+            "firmware-ported health indexing, and rule-based operational risk scoring."
+        ),
+    )
+    app.state.settings = cfg
+    app.state.backend_service = PredictXBackendService(cfg)
+
+    @app.exception_handler(UnknownMotorError)
+    async def _unknown_motor_handler(_: Request, exc: UnknownMotorError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content=_error_payload("UNKNOWN_MOTOR", str(exc)),
+        )
+
+    @app.exception_handler(MotorAlreadyExistsError)
+    async def _duplicate_motor_handler(_: Request, exc: MotorAlreadyExistsError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=_error_payload("MOTOR_ALREADY_EXISTS", str(exc)),
+        )
+
+    @app.exception_handler(InactiveMotorError)
+    async def _inactive_motor_handler(_: Request, exc: InactiveMotorError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=_error_payload("MOTOR_INACTIVE", str(exc)),
+        )
+
+    @app.exception_handler(ModelNotReadyError)
+    async def _model_not_ready_handler(_: Request, exc: ModelNotReadyError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=_error_payload("MODEL_NOT_READY", str(exc)),
+        )
+
+    @app.exception_handler(InvalidSensorInputError)
+    async def _invalid_sensor_handler(_: Request, exc: InvalidSensorInputError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content=_error_payload("INVALID_SENSOR_INPUT", str(exc)),
+        )
+
+    @app.exception_handler(BaselineOperationError)
+    async def _baseline_error_handler(_: Request, exc: BaselineOperationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content=_error_payload("BASELINE_ERROR", str(exc)),
+        )
+
+    @app.exception_handler(DatabaseOperationError)
+    async def _database_error_handler(_: Request, exc: DatabaseOperationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=_error_payload("DATABASE_ERROR", str(exc)),
+        )
+
+    router = APIRouter(prefix=cfg.api_prefix)
+
+    @router.post("/motors", response_model=MotorResponse, status_code=status.HTTP_201_CREATED, tags=["Motors"])
+    def register_motor(
+        payload: MotorCreateRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> MotorResponse:
+        return service.register_motor(payload)
+
+    @router.get("/motors", response_model=MotorListResponse, tags=["Motors"])
+    def list_motors(
+        active_only: bool | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> MotorListResponse:
+        return service.list_motors(active_only=active_only, limit=limit, offset=offset)
+
+    @router.get("/motors/{motor_id}", response_model=MotorResponse, tags=["Motors"])
+    def get_motor(
+        motor_id: str,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> MotorResponse:
+        return service.get_motor(motor_id)
+
+    @router.patch("/motors/{motor_id}", response_model=MotorResponse, tags=["Motors"])
+    def update_motor(
+        motor_id: str,
+        payload: MotorUpdateRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> MotorResponse:
+        return service.update_motor(motor_id, payload)
+
+    @router.post(
+        "/motors/{motor_id}/readings",
+        response_model=ReadingAnalysisResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["Telemetry & Inference"],
+    )
+    def ingest_sensor_reading(
+        motor_id: str,
+        payload: SensorReadingCreateRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> ReadingAnalysisResponse:
+        return service.process_sensor_reading(motor_id, payload)
+
+    @router.post(
+        "/motors/{motor_id}/readings/features",
+        response_model=ReadingAnalysisResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["Telemetry & Inference"],
+    )
+    def ingest_feature_reading(
+        motor_id: str,
+        payload: FeatureReadingCreateRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> ReadingAnalysisResponse:
+        return service.process_feature_reading(motor_id, payload)
+
+    @router.post(
+        "/motors/{motor_id}/baseline/start",
+        response_model=BaselineResponse,
+        tags=["Baseline Calibration"],
+    )
+    def start_baseline_calibration(
+        motor_id: str,
+        payload: BaselineStartRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> BaselineResponse:
+        return service.start_or_update_baseline(motor_id, payload)
+
+    @router.get(
+        "/motors/{motor_id}/baseline",
+        response_model=BaselineResponse,
+        tags=["Baseline Calibration"],
+    )
+    def get_baseline_status(
+        motor_id: str,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> BaselineResponse:
+        return service.get_baseline(motor_id)
+
+    @router.get(
+        "/motors/{motor_id}/latest",
+        response_model=LatestMotorReadingResponse,
+        tags=["History & Overview"],
+    )
+    def get_latest_reading(
+        motor_id: str,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> LatestMotorReadingResponse:
+        return service.get_latest_reading(motor_id)
+
+    @router.get(
+        "/motors/{motor_id}/history",
+        response_model=MotorHistoryResponse,
+        tags=["History & Overview"],
+    )
+    def get_motor_history(
+        motor_id: str,
+        limit: int = Query(default=50, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        start_time: datetime | None = Query(default=None),
+        end_time: datetime | None = Query(default=None),
+        source: Literal["SIMULATED", "HARDWARE"] | None = Query(default=None),
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> MotorHistoryResponse:
+        return service.get_motor_history(
+            motor_id,
+            limit=limit,
+            offset=offset,
+            start_time=start_time,
+            end_time=end_time,
+            source=source,
+        )
+
+    @router.get("/overview", response_model=FleetOverviewResponse, tags=["History & Overview"])
+    def get_fleet_overview(
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> FleetOverviewResponse:
+        return service.get_overview()
+
+    @router.get(
+        "/health",
+        response_model=HealthReadinessResponse,
+        responses={503: {"model": HealthReadinessResponse}},
+        tags=["Health"],
+    )
+    def get_health_readiness(
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> JSONResponse:
+        report = service.get_health_readiness()
+        http_status = (
+            status.HTTP_200_OK
+            if report.status == "READY"
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+        return JSONResponse(status_code=http_status, content=report.model_dump())
+
+    app.include_router(router)
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    """Run local uvicorn server bound to localhost (127.0.0.1) by default."""
+    cfg = get_settings()
+    uvicorn.run(app, host=cfg.host, port=cfg.port)
+
+
+if __name__ == "__main__":
+    main()

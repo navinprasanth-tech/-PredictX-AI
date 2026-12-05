@@ -55,6 +55,8 @@ dist/
 
 # SQLite temporary files
 *.db-journal
+*.db-wal
+*.db-shm
 *.sqlite-journal
 
     
