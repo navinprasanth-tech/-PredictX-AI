@@ -15,14 +15,19 @@ from backend.config import Settings
 from backend.database import DatabaseManager, normalize_utc_timestamp, utc_now_iso
 from backend.repositories import MotorRepository, ReadingPredictionRepository
 from backend.schemas import (
+    AlertWorkflowResponse,
+    AlertWorkflowUpdateRequest,
     BaselineResponse,
     BaselineSampleInput,
     BaselineStartRequest,
+    BaselineVerifyRequest,
     FeatureReadingCreateRequest,
     FleetOverviewResponse,
     HealthReadinessResponse,
     HistoricalRecordResponse,
     LatestMotorReadingResponse,
+    MaintenanceEventListResponse,
+    MaintenanceEventResponse,
     MotorConfigurationSchema,
     MotorCreateRequest,
     MotorHistoryResponse,
@@ -94,6 +99,7 @@ def _baseline_stats_to_dict(
     min_samples: int,
     healthy_vectors: Sequence[Sequence[float]],
     stats: Any | None,
+    verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     stats_payload: dict[str, Any] | None = None
     if stats is not None:
@@ -112,11 +118,114 @@ def _baseline_stats_to_dict(
             },
             "sample_count": int(stats.sample_count),
         }
-    return {
+    out: dict[str, Any] = {
         "min_samples": int(min_samples),
         "healthy_samples": [[float(v) for v in row] for row in healthy_vectors],
         "stats": stats_payload,
     }
+    if verification is not None:
+        out["verification"] = dict(verification)
+    return out
+
+
+def _has_explicit_passport(configuration: Mapping[str, Any] | None) -> bool:
+    """Return True only when explicit engineering passport metadata exists."""
+    return (
+        isinstance(configuration, Mapping)
+        and isinstance(configuration.get("passport"), Mapping)
+        and len(configuration.get("passport") or {}) > 0
+    )
+
+
+def _is_explicitly_verified_healthy(ver: Mapping[str, Any]) -> bool:
+    """Return True only when an explicit healthy-condition verification decision approved the baseline."""
+    if ver.get("status") != "VERIFIED_HEALTHY_BASELINE":
+        return False
+    verified_by = ver.get("verified_by")
+    if not verified_by or verified_by == "onboarding_confirmation":
+        return False
+    if not ver.get("verified_at"):
+        return False
+    return bool(ver.get("healthy_condition_confirmed", ver.get("decision") == "APPROVE"))
+
+
+def _post_calibration_verification_payload(
+    *,
+    configuration: Mapping[str, Any],
+    existing_ver: Mapping[str, Any],
+    sample_count: int,
+    min_samples: int,
+    calibration_status: str,
+    require_inspection_approval_override: bool = False,
+    inspection_notes: str = "",
+) -> dict[str, Any]:
+    """Compute post-calibration verification payload without ever auto-verifying healthy condition."""
+    has_passport = _has_explicit_passport(configuration)
+    passport = dict(configuration.get("passport") or {}) if isinstance(configuration, Mapping) else {}
+    onboarding_mode = str(passport.get("onboarding_mode") or ("NEW_MOTOR" if has_passport else "LEGACY_UNSPECIFIED"))
+    require_approval = bool(
+        require_inspection_approval_override
+        or existing_ver.get("require_inspection_approval", False)
+        or not has_passport
+        or onboarding_mode != "NEW_MOTOR"
+        or not bool(passport.get("inspection_approved", False))
+    )
+
+    if sample_count <= 0:
+        next_v_status = "NOT_CALIBRATED"
+    elif sample_count < min_samples or calibration_status != BASELINE_STATUS_READY:
+        next_v_status = "COLLECTING_SAMPLES"
+    elif require_approval:
+        next_v_status = "PENDING_HEALTH_VERIFICATION"
+    else:
+        next_v_status = "CALIBRATION_READY"
+
+    return {
+        "status": next_v_status,
+        "require_inspection_approval": require_approval,
+        "onboarding_mode": onboarding_mode,
+        "inspection_notes": inspection_notes or str(existing_ver.get("inspection_notes", "")),
+        "healthy_condition_confirmed": False,
+        "decision": None,
+        "verified_by": None,
+        "verified_at": None,
+    }
+
+
+def _resolve_verification_status(
+    *,
+    raw_baseline: Mapping[str, Any],
+    configuration: Mapping[str, Any],
+    calibration_status: str,
+    sample_count: int,
+    min_samples: int,
+) -> tuple[str, dict[str, Any]]:
+    """Separate sample count, stats readiness, and explicit healthy-condition verification."""
+    ver = dict(raw_baseline.get("verification") or {}) if isinstance(raw_baseline, Mapping) else {}
+    has_passport = _has_explicit_passport(configuration)
+    passport = dict(configuration.get("passport") or {}) if isinstance(configuration, Mapping) else {}
+    onboarding_mode = str(passport.get("onboarding_mode") or ("NEW_MOTOR" if has_passport else "LEGACY_UNSPECIFIED"))
+    require_approval = bool(
+        ver.get("require_inspection_approval", False)
+        or not has_passport
+        or onboarding_mode != "NEW_MOTOR"
+        or not bool(passport.get("inspection_approved", False))
+    )
+    ver["require_inspection_approval"] = require_approval
+    ver.setdefault("onboarding_mode", onboarding_mode)
+
+    explicit = ver.get("status")
+    if explicit == "BASELINE_NEEDS_REVIEW":
+        return "BASELINE_NEEDS_REVIEW", ver
+    if sample_count <= 0:
+        return "NOT_CALIBRATED", ver
+    if sample_count < min_samples or calibration_status != BASELINE_STATUS_READY:
+        return "COLLECTING_SAMPLES", ver
+    if _is_explicitly_verified_healthy(ver):
+        return "VERIFIED_HEALTHY_BASELINE", ver
+    if explicit in ("PENDING_HEALTH_VERIFICATION", "PROVISIONAL_BASELINE") or require_approval or not has_passport:
+        return "PENDING_HEALTH_VERIFICATION", ver
+    return "CALIBRATION_READY", ver
 
 
 def _public_baseline_view(raw_stats: Mapping[str, Any], status: str, sample_count: int, min_samples: int) -> dict[str, Any]:
@@ -294,14 +403,25 @@ class PredictXBackendService:
 
     @staticmethod
     def _motor_row_to_response(row: dict[str, Any]) -> MotorResponse:
+        cfg = row["configuration"]
+        raw_b = row.get("baseline_statistics") or {}
+        min_samples = int(cfg.get("baseline_min_samples", 20))
+        v_status, _ = _resolve_verification_status(
+            raw_baseline=raw_b,
+            configuration=cfg,
+            calibration_status=row["calibration_status"],
+            sample_count=int(row["sample_count"]),
+            min_samples=min_samples,
+        )
         return MotorResponse(
             motor_id=row["motor_id"],
             name=row["name"],
             description=row["description"],
             created_at=row["created_at"],
             is_active=bool(row["is_active"]),
-            configuration=MotorConfigurationSchema(**row["configuration"]),
+            configuration=MotorConfigurationSchema(**cfg),
             calibration_status=row["calibration_status"],
+            verification_status=v_status,  # type: ignore[arg-type]
             sample_count=int(row["sample_count"]),
             baseline_updated_at=row.get("baseline_updated_at"),
         )
@@ -319,11 +439,24 @@ class PredictXBackendService:
             cfg_dict = payload.configuration.model_dump()
             baseline_obj = _config_to_motor_baseline(cfg_dict)
             min_samples = int(cfg_dict["baseline_min_samples"])
+            passport = cfg_dict.get("passport") or {}
+            onboarding_mode = str(passport.get("onboarding_mode", "NEW_MOTOR"))
+            require_approval = onboarding_mode != "NEW_MOTOR" and not bool(
+                passport.get("inspection_approved", False)
+            )
             now_iso = utc_now_iso()
             initial_baseline_json = _baseline_stats_to_dict(
                 min_samples=min_samples,
                 healthy_vectors=[],
                 stats=None,
+                verification={
+                    "status": "NOT_CALIBRATED",
+                    "require_inspection_approval": require_approval,
+                    "onboarding_mode": onboarding_mode,
+                    "inspection_notes": "",
+                    "verified_by": None,
+                    "verified_at": None,
+                },
             )
 
             created = self._motor_repo.create_motor_with_baseline(
@@ -490,10 +623,35 @@ class PredictXBackendService:
             count = self._baseline_manager.sample_count(motor_id)
             stats = self._baseline_manager.get_stats(motor_id)
             now_iso = utc_now_iso()
+            existing_raw = row.get("baseline_statistics") or {}
+            existing_ver = dict(existing_raw.get("verification") or {})
+            if (
+                not payload.reset_existing
+                and not validated_samples
+                and _is_explicitly_verified_healthy(existing_ver)
+                and count >= min_samples
+                and status == BASELINE_STATUS_READY
+            ):
+                ver_payload = existing_ver
+                if payload.inspection_notes:
+                    ver_payload["inspection_notes"] = payload.inspection_notes
+                next_v_status = "VERIFIED_HEALTHY_BASELINE"
+            else:
+                ver_payload = _post_calibration_verification_payload(
+                    configuration=cfg,
+                    existing_ver={} if payload.reset_existing else existing_ver,
+                    sample_count=count,
+                    min_samples=min_samples,
+                    calibration_status=status,
+                    require_inspection_approval_override=payload.require_inspection_approval,
+                    inspection_notes=payload.inspection_notes,
+                )
+                next_v_status = str(ver_payload["status"])
             baseline_json = _baseline_stats_to_dict(
                 min_samples=min_samples,
                 healthy_vectors=vectors,
                 stats=stats,
+                verification=ver_payload,
             )
             self._motor_repo.upsert_baseline(
                 motor_id=motor_id,
@@ -502,32 +660,129 @@ class PredictXBackendService:
                 sample_count=count,
                 updated_at=now_iso,
             )
+            self._reading_repo.append_maintenance_event(
+                event_id=f"evt_{uuid.uuid4().hex}",
+                motor_id=motor_id,
+                reading_id=None,
+                event_type="BASELINE_CALIBRATION",
+                status=next_v_status,
+                engineer="system",
+                notes=f"Collected {count}/{min_samples} confirmed healthy samples ({status}).",
+                created_at=now_iso,
+            )
             self._refit_shared_isolation_forest()
 
             return BaselineResponse(
                 motor_id=motor_id,
                 calibration_status=status,  # type: ignore[arg-type]
+                verification_status=next_v_status,  # type: ignore[arg-type]
                 sample_count=count,
                 min_samples=min_samples,
                 updated_at=now_iso,
+                verification_details=ver_payload,
                 baseline_statistics=_public_baseline_view(baseline_json, status, count, min_samples),
             )
 
-    def get_baseline(self, motor_id: str) -> BaselineResponse:
+    def verify_baseline(
+        self,
+        motor_id: str,
+        payload: BaselineVerifyRequest,
+    ) -> BaselineResponse:
+        """Explicit engineer inspection approval/rejection step for a motor's baseline."""
         with self._lock:
             row = self._require_motor_row(motor_id)
             min_samples = int(
                 row["configuration"].get("baseline_min_samples", self._settings.min_baseline_samples)
             )
+            raw_stats = dict(row.get("baseline_statistics") or {})
+            cal_status = str(row["calibration_status"])
+            count = int(row["sample_count"])
+            stats_obj = raw_stats.get("stats")
+
+            if payload.decision == "APPROVE":
+                if cal_status != BASELINE_STATUS_READY or count < min_samples or stats_obj is None:
+                    raise BaselineOperationError(
+                        f"Cannot approve baseline for {motor_id!r}: {count}/{min_samples} samples collected (stats not ready)"
+                    )
+                if not payload.healthy_condition_confirmed:
+                    raise BaselineOperationError(
+                        "healthy_condition_confirmed=true is required before approving a verified healthy baseline"
+                    )
+                next_v_status = "VERIFIED_HEALTHY_BASELINE"
+            else:
+                next_v_status = "BASELINE_NEEDS_REVIEW"
+
+            now_iso = utc_now_iso()
+            existing_ver = dict(raw_stats.get("verification") or {})
+            passport = row["configuration"].get("passport") or {}
+            onboarding_mode = str(
+                passport.get("onboarding_mode")
+                or existing_ver.get("onboarding_mode")
+                or ("LEGACY_UNSPECIFIED" if not _has_explicit_passport(row["configuration"]) else "NEW_MOTOR")
+            )
+            ver_payload = {
+                "status": next_v_status,
+                "require_inspection_approval": existing_ver.get("require_inspection_approval", False),
+                "onboarding_mode": onboarding_mode,
+                "inspection_notes": payload.inspection_notes,
+                "healthy_condition_confirmed": payload.decision == "APPROVE" and bool(payload.healthy_condition_confirmed),
+                "decision": payload.decision,
+                "verified_by": payload.reviewer,
+                "verified_at": now_iso,
+            }
+            raw_stats["verification"] = ver_payload
+            self._motor_repo.upsert_baseline(
+                motor_id=motor_id,
+                baseline_statistics=raw_stats,
+                calibration_status=cal_status,
+                sample_count=count,
+                updated_at=now_iso,
+            )
+            self._reading_repo.append_maintenance_event(
+                event_id=f"evt_{uuid.uuid4().hex}",
+                motor_id=motor_id,
+                reading_id=None,
+                event_type="BASELINE_VERIFICATION",
+                status=next_v_status,
+                engineer=payload.reviewer,
+                notes=payload.inspection_notes or f"Decision: {payload.decision}",
+                created_at=now_iso,
+            )
+
+            return BaselineResponse(
+                motor_id=motor_id,
+                calibration_status=cal_status,  # type: ignore[arg-type]
+                verification_status=next_v_status,  # type: ignore[arg-type]
+                sample_count=count,
+                min_samples=min_samples,
+                updated_at=now_iso,
+                verification_details=ver_payload,
+                baseline_statistics=_public_baseline_view(raw_stats, cal_status, count, min_samples),
+            )
+
+    def get_baseline(self, motor_id: str) -> BaselineResponse:
+        with self._lock:
+            row = self._require_motor_row(motor_id)
+            cfg = row["configuration"]
+            min_samples = int(cfg.get("baseline_min_samples", self._settings.min_baseline_samples))
             raw_stats = row.get("baseline_statistics") or {}
             status = row["calibration_status"]
             count = int(row["sample_count"])
+            v_status, ver_payload = _resolve_verification_status(
+                raw_baseline=raw_stats,
+                configuration=cfg,
+                calibration_status=status,
+                sample_count=count,
+                min_samples=min_samples,
+            )
             return BaselineResponse(
                 motor_id=motor_id,
                 calibration_status=status,  # type: ignore[arg-type]
+                verification_status=v_status,  # type: ignore[arg-type]
                 sample_count=count,
                 min_samples=min_samples,
                 updated_at=row.get("baseline_updated_at"),
+                verification_details=ver_payload,
                 baseline_statistics=_public_baseline_view(raw_stats, status, count, min_samples),
             )
 
@@ -715,12 +970,24 @@ class PredictXBackendService:
             b_count = self._baseline_manager.sample_count(motor_id)
             b_stats = self._baseline_manager.get_stats(motor_id)
             entry_min = self._baseline_manager._get_entry(motor_id).min_samples
+            existing_raw = self._motor_repo.get_baseline(motor_id) or {}
+            existing_b_stats = existing_raw.get("baseline_statistics") or {}
+            existing_ver = dict(existing_b_stats.get("verification") or {})
+            motor_row_cfg = self._require_motor_row(motor_id)["configuration"]
+            existing_ver = _post_calibration_verification_payload(
+                configuration=motor_row_cfg,
+                existing_ver=existing_ver,
+                sample_count=b_count,
+                min_samples=entry_min,
+                calibration_status=b_status,
+            )
             baseline_update = {
                 "motor_id": motor_id,
                 "baseline_statistics": _baseline_stats_to_dict(
                     min_samples=entry_min,
                     healthy_vectors=vectors,
                     stats=b_stats,
+                    verification=existing_ver,
                 ),
                 "calibration_status": b_status,
                 "sample_count": b_count,
@@ -845,14 +1112,46 @@ class PredictXBackendService:
 
     def get_overview(self) -> FleetOverviewResponse:
         motor_rows, total_readings = self._reading_repo.get_fleet_overview_rows()
-        summaries = [OverviewMotorSummary(**row) for row in motor_rows]
+        summaries: list[OverviewMotorSummary] = []
+        for row in motor_rows:
+            cfg = row.pop("configuration", {})
+            raw_b = row.pop("baseline_statistics", {})
+            min_samples = int(cfg.get("baseline_min_samples", self._settings.min_baseline_samples))
+            v_status, _ = _resolve_verification_status(
+                raw_baseline=raw_b,
+                configuration=cfg,
+                calibration_status=row["calibration_status"],
+                sample_count=int(row["sample_count"]),
+                min_samples=min_samples,
+            )
+            row["verification_status"] = v_status
+            summaries.append(OverviewMotorSummary(**row))
         active_count = sum(1 for m in summaries if m.is_active)
         inactive_count = len(summaries) - active_count
         high_risk = sum(1 for m in summaries if m.latest_risk_category == "HIGH")
         med_risk = sum(1 for m in summaries if m.latest_risk_category == "MEDIUM")
         low_risk = sum(1 for m in summaries if m.latest_risk_category == "LOW")
+        healthy_count = sum(
+            1
+            for m in summaries
+            if m.latest_final_status == "NORMAL"
+            and m.latest_risk_category == "LOW"
+            and m.latest_anomaly_status != "ANOMALY"
+        )
         ready_count = sum(1 for m in summaries if m.calibration_status == BASELINE_STATUS_READY)
         cal_count = len(summaries) - ready_count
+        verified_baseline_count = sum(
+            1 for m in summaries if m.verification_status == "VERIFIED_HEALTHY_BASELINE"
+        )
+        pending_verification_count = sum(
+            1
+            for m in summaries
+            if m.verification_status
+            in ("CALIBRATION_READY", "PENDING_HEALTH_VERIFICATION", "PROVISIONAL_BASELINE")
+        )
+        needs_review_count = sum(
+            1 for m in summaries if m.verification_status == "BASELINE_NEEDS_REVIEW"
+        )
 
         return FleetOverviewResponse(
             total_registered_motors=len(summaries),
@@ -861,11 +1160,44 @@ class PredictXBackendService:
             high_risk_motor_count=high_risk,
             medium_risk_motor_count=med_risk,
             low_risk_motor_count=low_risk,
+            healthy_motor_count=healthy_count,
             calibrating_motor_count=cal_count,
             ready_motor_count=ready_count,
+            verified_baseline_motor_count=verified_baseline_count,
+            pending_verification_motor_count=pending_verification_count,
+            needs_review_baseline_motor_count=needs_review_count,
             total_readings=total_readings,
             model_ready=self.model_ready,
             motors=summaries,
+        )
+
+    def update_alert_workflow(
+        self,
+        reading_id: str,
+        payload: AlertWorkflowUpdateRequest,
+    ) -> AlertWorkflowResponse:
+        with self._lock:
+            motor_id = self._reading_repo.get_reading_motor_id(reading_id)
+            if motor_id is None:
+                raise UnknownMotorError(f"Unknown reading_id {reading_id!r}")
+            updated = self._reading_repo.update_alert_workflow(
+                event_id=f"evt_{uuid.uuid4().hex}",
+                reading_id=reading_id,
+                motor_id=motor_id,
+                workflow_status=payload.workflow_status,
+                assigned_engineer=payload.assigned_engineer.strip(),
+                action_notes=payload.action_notes.strip(),
+                updated_at=utc_now_iso(),
+            )
+            return AlertWorkflowResponse(**updated)
+
+    def list_maintenance_events(self, motor_id: str, *, limit: int = 50) -> MaintenanceEventListResponse:
+        self._require_motor_row(motor_id)
+        events = self._reading_repo.list_maintenance_events(motor_id, limit=limit)
+        return MaintenanceEventListResponse(
+            motor_id=motor_id,
+            total=len(events),
+            events=[MaintenanceEventResponse(**e) for e in events],
         )
 
     def get_health_readiness(self) -> HealthReadinessResponse:

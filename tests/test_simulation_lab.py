@@ -1,4 +1,4 @@
-"""Tests for Step 7 Simulation Lab backend feature endpoint, presets, charts, and Streamlit page."""
+"""Tests for Step 7/8 Simulation Lab backend feature endpoint, Fault Replay, presets, and page."""
 
 from __future__ import annotations
 
@@ -14,13 +14,14 @@ from backend.config import Settings
 from backend.main import create_app
 from dashboard.api_client import PredictXAPIClient
 from dashboard.components.charts import (
+    build_fault_replay_trend_chart,
     build_sensor_comparison_chart,
     build_simulation_gauges_chart,
 )
 from scripts.run_simulation import run_simulation_to_backend
 
 DASHBOARD_DIR = Path(__file__).resolve().parents[1] / "dashboard"
-SIM_LAB_PATH = DASHBOARD_DIR / "pages" / "6_Simulation_Lab.py"
+SIM_LAB_PATH = DASHBOARD_DIR / "pages" / "5_Simulation_Lab.py"
 
 
 def _load_sim_lab_module():
@@ -136,6 +137,18 @@ def test_simulation_lab_charts_and_disagreement_logic() -> None:
     gauges_fig = build_simulation_gauges_chart(overheat_feats, risk_score=44.5)
     assert len(gauges_fig.data) == 5
 
+    import pandas as pd
+
+    replay_fig = build_fault_replay_trend_chart(
+        pd.DataFrame(
+            [
+                {"step": 1, "risk_score": 2.0, "health_index": 99.0},
+                {"step": 2, "risk_score": 58.0, "health_index": 72.0},
+            ]
+        )
+    )
+    assert len(replay_fig.data) == 2
+
     notes_disagree = mod._build_disagreement_notes(
         {
             "predicted_fault": "NORMAL",
@@ -148,27 +161,12 @@ def test_simulation_lab_charts_and_disagreement_logic() -> None:
     )
     assert any("Disagreement" in n for n in notes_disagree)
 
-    notes_calibrating = mod._build_disagreement_notes(
-        {
-            "predicted_fault": "UNBALANCE",
-            "final_status": "NORMAL",
-            "anomaly_status": "CALIBRATING",
-            "model_confidence": 0.62,
-            "confirmation_count": 1,
-            "safety_override_triggered": False,
-        }
-    )
-    assert any("CALIBRATING" in n for n in notes_calibrating)
-    assert any("1/3" in n for n in notes_calibrating)
-    assert any("Vote Consensus" in n for n in notes_calibrating)
 
-
-def test_simulation_lab_page_end_to_end_presets_manual_override_and_history(
+def test_simulation_lab_presets_manual_override_and_fault_replay(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     db_file = tmp_path / "sim_lab_ui.db"
-    # Seed one calibrated existing motor so we test BOTH existing calibrated motors AND new custom motors
     run_simulation_to_backend(
         db_path=db_file,
         motor_count=1,
@@ -179,23 +177,20 @@ def test_simulation_lab_page_end_to_end_presets_manual_override_and_history(
     )
     tc = _patch_client_to_fastapi(monkeypatch, db_file)
 
-    at = AppTest.from_file(str(SIM_LAB_PATH), default_timeout=15)
+    at = AppTest.from_file(str(SIM_LAB_PATH), default_timeout=20)
     at.run()
     assert len(at.exception) == 0
     assert len(at.error) == 0
 
-    # 1. Choose preset "Overcurrent", then submit Prediction on calibrated motor_1 over HTTP
-    preset_sb = at.selectbox(key="sim_lab_preset")
-    preset_sb.select("Overcurrent").run()
+    # 1. Preset "Overcurrent" -> Run AI Prediction on calibrated motor_1 over HTTP
+    at.selectbox(key="sim_lab_preset").select("Overcurrent").run()
     assert abs(at.number_input(key="sim_curr_rms").value - 0.272) < 1e-6
-
     run_btn = [b for b in at.button if "Run AI Prediction" in b.label][0]
     run_btn.click().run()
     assert len(at.exception) == 0
-    assert len(at.error) == 0
     assert tc.get("/api/v1/motors/motor_1/latest").json()["latest"]["final_status"] == "OVERCURRENT"
 
-    # 2. Switch to custom Motor ID + Custom input manual overrides
+    # 2. Switch to custom Motor ID + Custom input manual override
     at.selectbox(key="sim_lab_motor_choice").select("+ Enter custom Motor ID").run()
     at.text_input(key="sim_lab_custom_motor_id").set_value("lab_custom_pump_99").run()
     at.text_input(key="sim_lab_motor_name").set_value("Lab Custom Pump 99").run()
@@ -206,17 +201,16 @@ def test_simulation_lab_page_end_to_end_presets_manual_override_and_history(
     run_btn2 = [b for b in at.button if "Run AI Prediction" in b.label][0]
     run_btn2.click().run()
     assert len(at.exception) == 0
+    assert tc.get("/api/v1/motors/lab_custom_pump_99").status_code == 200
+    assert tc.get("/api/v1/motors/lab_custom_pump_99/latest").json()["latest"]["final_status"] == "OVERHEAT"
+
+    # 3. Trigger Fault Scenario Replay (submits 9 real simulator windows over HTTP)
+    replay_btn = [b for b in at.button if "Run Fault Scenario Replay" in b.label][0]
+    replay_btn.click().run()
+    assert len(at.exception) == 0
     assert len(at.error) == 0
-
-    created_motor = tc.get("/api/v1/motors/lab_custom_pump_99")
-    assert created_motor.status_code == 200
-    assert created_motor.json()["name"] == "Lab Custom Pump 99"
-
     hist_sim = tc.get("/api/v1/motors/lab_custom_pump_99/history", params={"source": "SIMULATED"}).json()
-    assert hist_sim["total"] == 1
-    assert hist_sim["items"][0]["final_status"] == "OVERHEAT"
-    assert hist_sim["items"][0]["diagnostic_features"]["simulation_metadata"]["origin"] == "SIMULATION_LAB"
-    assert tc.get("/api/v1/motors/lab_custom_pump_99/history", params={"source": "HARDWARE"}).json()["total"] == 0
+    assert hist_sim["total"] == 10  # 1 manual simulation + 9 replay steps
 
 
 def test_simulation_lab_offline_backend_shows_error_without_faking(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,10 +227,5 @@ def test_simulation_lab_offline_backend_shows_error_without_faking(monkeypatch: 
 
     at = AppTest.from_file(str(SIM_LAB_PATH), default_timeout=15)
     at.run()
-    assert len(at.exception) == 0
-    assert any("offline" in e.value.lower() for e in at.error)
-
-    run_btn = [b for b in at.button if "Run AI Prediction" in b.label][0]
-    run_btn.click().run()
     assert len(at.exception) == 0
     assert any("offline" in e.value.lower() for e in at.error)

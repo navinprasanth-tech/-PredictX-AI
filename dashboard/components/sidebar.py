@@ -1,4 +1,4 @@
-"""Shared sidebar with branding, backend connection health, and controlled refresh."""
+"""Global sidebar: branding, Engineer/Technical View switcher, backend status, and refresh."""
 
 from __future__ import annotations
 
@@ -10,25 +10,43 @@ from dashboard.config import (
     APP_SUBTITLE,
     APP_TITLE,
     DEFAULT_BACKEND_URL,
+    DEFAULT_STALE_THRESHOLD_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
     REFRESH_OPTIONS_SECONDS,
+    VIEW_MODE_ENGINEER,
+    VIEW_MODE_TECHNICAL,
 )
 
 
 def render_sidebar() -> tuple[PredictXAPIClient, int | None, bool]:
-    """Render sidebar controls and return ``(api_client, refresh_seconds, manual_refresh)``."""
+    """Render shared sidebar controls and return ``(api_client, refresh_seconds, manual_refresh)``."""
     if "backend_url" not in st.session_state:
         st.session_state["backend_url"] = DEFAULT_BACKEND_URL
     if "request_timeout_s" not in st.session_state:
         st.session_state["request_timeout_s"] = DEFAULT_TIMEOUT_SECONDS
     if "refresh_label" not in st.session_state:
         st.session_state["refresh_label"] = "Manual only"
+    if "view_mode" not in st.session_state:
+        st.session_state["view_mode"] = VIEW_MODE_ENGINEER
+    if "stale_threshold_s" not in st.session_state:
+        st.session_state["stale_threshold_s"] = DEFAULT_STALE_THRESHOLD_SECONDS
 
     with st.sidebar:
         st.markdown(f"### {APP_TITLE}")
         st.caption(APP_SUBTITLE)
         st.divider()
 
+        st.markdown("#### Display Mode")
+        view_mode = st.radio(
+            "Operator Perspective",
+            options=[VIEW_MODE_ENGINEER, VIEW_MODE_TECHNICAL],
+            index=0 if st.session_state["view_mode"] == VIEW_MODE_ENGINEER else 1,
+            key="sidebar_view_mode_radio",
+            help="Engineer View focuses on plain-English status and actions; Technical View reveals ML internals.",
+        )
+        st.session_state["view_mode"] = view_mode
+
+        st.divider()
         st.markdown("#### Backend Connection")
         url_input = st.text_input(
             "FastAPI Base URL",
@@ -67,8 +85,8 @@ def render_sidebar() -> tuple[PredictXAPIClient, int | None, bool]:
                 unsafe_allow_html=True,
             )
             st.caption(
-                f"Isolation Forest: `{'FITTED' if p.get('isolation_forest_fitted') else 'PENDING CALIBRATION'}` · "
-                f"Ready baselines: `{p.get('ready_baseline_motors', 0)}`"
+                f"Anomaly IF: `{'FITTED' if p.get('isolation_forest_fitted') else 'PENDING'}` · "
+                f"Ready Baselines: `{p.get('ready_baseline_motors', 0)}`"
             )
         else:
             st.warning(f"Backend Status: NOT READY (HTTP {health.http_status})")
@@ -76,7 +94,7 @@ def render_sidebar() -> tuple[PredictXAPIClient, int | None, bool]:
                 st.caption(health.error)
 
         st.divider()
-        st.markdown("#### Data Refresh Control")
+        st.markdown("#### Refresh Control")
         refresh_clicked = st.button("Refresh Now", width="stretch")
         refresh_label = st.selectbox(
             "Auto-Refresh Cadence",
@@ -87,9 +105,6 @@ def render_sidebar() -> tuple[PredictXAPIClient, int | None, bool]:
         st.session_state["refresh_label"] = refresh_label
         refresh_seconds = REFRESH_OPTIONS_SECONDS[refresh_label]
         if refresh_seconds is not None:
-            st.caption(f"Periodic HTTP poll active: every {refresh_seconds}s")
-
-        st.divider()
-        st.caption("Local HTTP client only · Never accesses SQLite directly.")
+            st.caption(f"Controlled HTTP poll: every {refresh_seconds}s")
 
     return client, refresh_seconds, refresh_clicked

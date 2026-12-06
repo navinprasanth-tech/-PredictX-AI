@@ -7,7 +7,13 @@ from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
-from simulator.generate_data import SimulatedWindowRecord, WINDOW_STEP_SECONDS, generate_motor_series
+from simulator.generate_data import (
+    HISTORICAL_REPLAY_EPOCH,
+    SimulatedWindowRecord,
+    WINDOW_STEP_SECONDS,
+    generate_motor_series,
+    resolve_simulation_timestamp,
+)
 from simulator.scenarios import DEFAULT_PROFILES, MotorOperatingProfile, get_scenario_spec
 
 
@@ -20,6 +26,8 @@ class MultiMotorSimulator:
         motor_count: int | None = None,
         profiles: Mapping[str, MotorOperatingProfile] | None = None,
         seed: int = 42,
+        start_time: datetime | None = None,
+        historical_replay: bool = False,
     ) -> None:
         if motor_ids is not None and motor_count is not None:
             raise ValueError("Specify either motor_ids or motor_count, not both")
@@ -41,7 +49,17 @@ class MultiMotorSimulator:
 
         self._motor_ids = resolved_ids
         self._seed = int(seed)
-        self._clock = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        if start_time is not None:
+            self._clock, self._historical_replay = resolve_simulation_timestamp(
+                start_time,
+                historical_replay=historical_replay,
+            )
+        elif historical_replay:
+            self._clock = HISTORICAL_REPLAY_EPOCH
+            self._historical_replay = True
+        else:
+            self._clock = datetime.now(timezone.utc)
+            self._historical_replay = False
         profile_map = dict(profiles) if profiles is not None else {}
         self._profiles: dict[str, MotorOperatingProfile] = {
             mid: profile_map.get(mid, DEFAULT_PROFILES[idx % len(DEFAULT_PROFILES)])
@@ -63,6 +81,7 @@ class MultiMotorSimulator:
         self,
         n_windows: int = 30,
         start_time: datetime | None = None,
+        historical_replay: bool | None = None,
     ) -> dict[str, list[SimulatedWindowRecord]]:
         """Mode 1: Healthy baseline calibration mode (NORMAL scenario only)."""
         return self._run_uniform_scenario(
@@ -70,12 +89,14 @@ class MultiMotorSimulator:
             n_windows=n_windows,
             mode_offset=1,
             start_time=start_time,
+            historical_replay=historical_replay,
         )
 
     def simulate_healthy_operation(
         self,
         n_windows: int = 20,
         start_time: datetime | None = None,
+        historical_replay: bool | None = None,
     ) -> dict[str, list[SimulatedWindowRecord]]:
         """Mode 2: Healthy operating simulation mode (independent seed from calibration)."""
         return self._run_uniform_scenario(
@@ -83,6 +104,7 @@ class MultiMotorSimulator:
             n_windows=n_windows,
             mode_offset=2,
             start_time=start_time,
+            historical_replay=historical_replay,
         )
 
     def simulate_known_fault(
@@ -92,6 +114,7 @@ class MultiMotorSimulator:
         target_motors: Sequence[str] | None = None,
         warmup_windows: int = 0,
         start_time: datetime | None = None,
+        historical_replay: bool | None = None,
     ) -> dict[str, list[SimulatedWindowRecord]]:
         """Mode 3: Known fault simulation mode (OVERCURRENT, OVERHEAT, STOPPED, UNBALANCE)."""
         spec = get_scenario_spec(scenario)
@@ -116,6 +139,7 @@ class MultiMotorSimulator:
             motor_scenarios=motor_scenarios,
             mode_offset=3,
             start_time=start_time,
+            historical_replay=historical_replay,
         )
 
     def simulate_unknown_abnormality(
@@ -124,6 +148,7 @@ class MultiMotorSimulator:
         target_motors: Sequence[str] | None = None,
         warmup_windows: int = 0,
         start_time: datetime | None = None,
+        historical_replay: bool | None = None,
     ) -> dict[str, list[SimulatedWindowRecord]]:
         """Mode 4: Unknown compound abnormality simulation mode."""
         targets = set(self._motor_ids if target_motors is None else target_motors)
@@ -143,6 +168,7 @@ class MultiMotorSimulator:
             motor_scenarios=motor_scenarios,
             mode_offset=4,
             start_time=start_time,
+            historical_replay=historical_replay,
         )
 
     def simulate_fleet(
@@ -151,9 +177,16 @@ class MultiMotorSimulator:
         n_windows: int | None = None,
         mode_offset: int = 5,
         start_time: datetime | None = None,
+        historical_replay: bool | None = None,
     ) -> dict[str, list[SimulatedWindowRecord]]:
         """Mode 5: Multiple-motor simulation with per-motor scenario sequences."""
-        ts = start_time if start_time is not None else self._clock
+        is_hist = self._historical_replay if historical_replay is None else bool(historical_replay)
+        if start_time is not None:
+            ts, is_hist = resolve_simulation_timestamp(start_time, historical_replay=is_hist)
+        elif is_hist and not self._historical_replay:
+            ts = HISTORICAL_REPLAY_EPOCH
+        else:
+            ts = self._clock
         output: dict[str, list[SimulatedWindowRecord]] = {}
         max_len = 0
         for idx, mid in enumerate(self._motor_ids):
@@ -165,6 +198,7 @@ class MultiMotorSimulator:
                 profile=self._profiles[mid],
                 seed=self._motor_seed(idx, mode_offset=mode_offset),
                 start_time=ts,
+                historical_replay=is_hist,
             )
             output[mid] = series
             max_len = max(max_len, len(series))
@@ -178,8 +212,15 @@ class MultiMotorSimulator:
         n_windows: int,
         mode_offset: int,
         start_time: datetime | None = None,
+        historical_replay: bool | None = None,
     ) -> dict[str, list[SimulatedWindowRecord]]:
-        ts = start_time if start_time is not None else self._clock
+        is_hist = self._historical_replay if historical_replay is None else bool(historical_replay)
+        if start_time is not None:
+            ts, is_hist = resolve_simulation_timestamp(start_time, historical_replay=is_hist)
+        elif is_hist and not self._historical_replay:
+            ts = HISTORICAL_REPLAY_EPOCH
+        else:
+            ts = self._clock
         output = {
             mid: generate_motor_series(
                 motor_id=mid,
@@ -188,6 +229,7 @@ class MultiMotorSimulator:
                 profile=self._profiles[mid],
                 seed=self._motor_seed(idx, mode_offset=mode_offset),
                 start_time=ts,
+                historical_replay=is_hist,
             )
             for idx, mid in enumerate(self._motor_ids)
         }

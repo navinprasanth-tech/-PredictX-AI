@@ -250,6 +250,16 @@ def _select_recommended_action(
             "verify whether condition reflects mechanical wear or an unmodeled operating shift."
         )
     if risk_level == RISK_LEVEL_MEDIUM:
+        if health.safety_override_triggered or health.final_status in ("OVERHEAT", "OVERCURRENT"):
+            return (
+                f"Promptly inspect motor for {health.final_status.lower()} threshold exceedance, "
+                "verify electrical load and cooling, and monitor trend closely."
+            )
+        if health.final_status in CONFIRMED_FAULT_STATUSES:
+            return (
+                f"Schedule preventive inspection for confirmed {health.final_status.lower()} condition "
+                "and review vibration, current, and temperature trends."
+            )
         if anomaly is not None and anomaly.anomaly_status == "ANOMALY":
             return (
                 "Increase monitoring cadence and inspect motor for emerging unmodeled anomalies "
