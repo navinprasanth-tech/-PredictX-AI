@@ -15,6 +15,23 @@ from simulator.scenarios import DEFAULT_PROFILES, MotorOperatingProfile, get_sce
 
 SIMULATION_SOURCE = "SIMULATED"
 WINDOW_STEP_SECONDS = 1.5
+HISTORICAL_REPLAY_EPOCH = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def resolve_simulation_timestamp(
+    timestamp: datetime | None = None,
+    *,
+    historical_replay: bool = False,
+) -> tuple[datetime, bool]:
+    """Resolve a UTC-aware timestamp and whether it represents a historical replay."""
+    if timestamp is not None:
+        dt = timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=timezone.utc)
+        dt_utc = dt.astimezone(timezone.utc)
+        is_hist = bool(historical_replay) or (dt_utc < datetime.now(timezone.utc) - timedelta(hours=24))
+        return dt_utc, is_hist
+    if historical_replay:
+        return HISTORICAL_REPLAY_EPOCH, True
+    return datetime.now(timezone.utc), False
 
 
 @dataclass(frozen=True)
@@ -35,6 +52,7 @@ class SimulatedWindowRecord:
     raw_rpm: float
     temp_C: float
     features: dict[str, float]
+    is_historical_replay: bool = False
 
     def model_input_features(self) -> dict[str, float]:
         """Return only the 8 numeric model features (never scenario_label or metadata)."""
@@ -119,6 +137,7 @@ def generate_window_record(
     apply_rpm_ema: bool = True,
     step_index: int = 0,
     initial_temp_c: float | None = None,
+    historical_replay: bool = False,
 ) -> SimulatedWindowRecord:
     """Generate a single simulated window record with raw waveforms and 8 extracted features."""
     if not isinstance(motor_id, str) or not motor_id.strip():
@@ -126,7 +145,7 @@ def generate_window_record(
     spec = get_scenario_spec(scenario)
     prof = profile if profile is not None else DEFAULT_PROFILES[0]
     generator = rng if rng is not None else np.random.default_rng(seed)
-    ts = timestamp if timestamp is not None else datetime(2026, 1, 1, tzinfo=timezone.utc)
+    ts, is_hist = resolve_simulation_timestamp(timestamp, historical_replay=historical_replay)
 
     # Target vibration std with natural fluctuation and gradual drift
     fluct = float(generator.normal(1.0, 0.08))
@@ -206,6 +225,7 @@ def generate_window_record(
         raw_rpm=raw_rpm,
         temp_C=temp_c,
         features=features,
+        is_historical_replay=is_hist,
     )
 
 
@@ -217,6 +237,7 @@ def generate_motor_series(
     seed: int = 42,
     start_time: datetime | None = None,
     apply_rpm_ema: bool = True,
+    historical_replay: bool = False,
 ) -> list[SimulatedWindowRecord]:
     """Generate a reproducible time-ordered sequence of simulated windows for one motor.
 
@@ -234,7 +255,15 @@ def generate_motor_series(
 
     prof = profile if profile is not None else DEFAULT_PROFILES[0]
     rng = np.random.default_rng(seed)
-    base_time = start_time if start_time is not None else datetime(2026, 1, 1, tzinfo=timezone.utc)
+    if start_time is not None:
+        base_time, is_hist = resolve_simulation_timestamp(start_time, historical_replay=historical_replay)
+    elif historical_replay:
+        base_time, is_hist = HISTORICAL_REPLAY_EPOCH, True
+    else:
+        base_time = datetime.now(timezone.utc) - timedelta(
+            seconds=max(0, len(scenario_seq) - 1) * WINDOW_STEP_SECONDS
+        )
+        is_hist = False
 
     first_spec = get_scenario_spec(scenario_seq[0])
     cursor = _MotorSimulationCursor(
@@ -336,6 +365,7 @@ def generate_motor_series(
                 raw_rpm=raw_rpm,
                 temp_C=temp_sample,
                 features=features,
+                is_historical_replay=is_hist,
             )
         )
 

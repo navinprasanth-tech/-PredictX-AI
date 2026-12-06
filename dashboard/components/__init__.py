@@ -1,9 +1,20 @@
-"""Reusable UI components for the PredictX AI Streamlit dashboard."""
+"""Reusable UI components for the PredictX AI Streamlit platform."""
 
+from dashboard.components.alerts import render_alert_card, render_maintenance_action_card
+from dashboard.components.benchmarks import (
+    render_cwru_benchmark_tab,
+    render_main_model_tab,
+    render_paderborn_benchmark_tab,
+)
 from dashboard.components.charts import (
+    build_baseline_comparison_chart,
+    build_benchmark_metrics_chart,
     build_class_probabilities_chart,
+    build_condition_distribution_chart,
+    build_confusion_matrix_chart,
     build_current_chart,
     build_fault_occurrence_chart,
+    build_fault_replay_trend_chart,
     build_fleet_risk_chart,
     build_health_trend_chart,
     build_risk_trend_chart,
@@ -15,23 +26,38 @@ from dashboard.components.charts import (
     history_records_to_dataframe,
 )
 from dashboard.components.motor_cards import render_motor_cards
+from dashboard.components.passport import (
+    render_abnormality_explanation,
+    render_calibration_progress,
+    render_motor_passport,
+)
 from dashboard.components.sidebar import render_sidebar
 from dashboard.components.status_indicators import (
     apply_industrial_theme,
+    describe_motor_condition_plain_english,
+    evaluate_data_freshness,
     render_ai_vs_confirmed_notice,
     render_backend_error,
+    render_empty_state,
     render_metric_card,
     render_page_header,
     risk_badge_html,
+    sensor_reliability_badge_html,
     source_badge_html,
     status_badge_html,
+    verification_badge_html,
 )
 
 __all__ = [
     "apply_industrial_theme",
+    "build_baseline_comparison_chart",
+    "build_benchmark_metrics_chart",
     "build_class_probabilities_chart",
+    "build_condition_distribution_chart",
+    "build_confusion_matrix_chart",
     "build_current_chart",
     "build_fault_occurrence_chart",
+    "build_fault_replay_trend_chart",
     "build_fleet_risk_chart",
     "build_health_trend_chart",
     "build_risk_trend_chart",
@@ -40,14 +66,27 @@ __all__ = [
     "build_simulation_gauges_chart",
     "build_temperature_chart",
     "build_vibration_chart",
+    "describe_motor_condition_plain_english",
+    "evaluate_data_freshness",
     "history_records_to_dataframe",
+    "render_abnormality_explanation",
     "render_ai_vs_confirmed_notice",
+    "render_alert_card",
     "render_backend_error",
+    "render_calibration_progress",
+    "render_cwru_benchmark_tab",
+    "render_empty_state",
+    "render_main_model_tab",
+    "render_maintenance_action_card",
     "render_metric_card",
     "render_motor_cards",
+    "render_motor_passport",
+    "render_paderborn_benchmark_tab",
     "render_page_header",
     "render_sidebar",
     "risk_badge_html",
+    "sensor_reliability_badge_html",
     "source_badge_html",
     "status_badge_html",
+    "verification_badge_html",
 ]

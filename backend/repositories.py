@@ -328,9 +328,14 @@ class ReadingPredictionRepository:
                        p.anomaly_status, p.anomaly_score, p.health_index, p.maintenance_score,
                        p.risk_score, p.risk_category, p.maintenance_recommendation,
                        p.final_status, p.safety_override_triggered, p.confirmation_count,
-                       p.contributing_reasons, p.calibration_pending
+                       p.contributing_reasons, p.calibration_pending,
+                       COALESCE(aw.workflow_status, 'NEW') AS workflow_status,
+                       COALESCE(aw.assigned_engineer, '') AS assigned_engineer,
+                       COALESCE(aw.action_notes, '') AS action_notes,
+                       aw.updated_at AS workflow_updated_at
                 FROM readings r
                 INNER JOIN predictions p ON p.reading_id = r.reading_id
+                LEFT JOIN alert_workflows aw ON aw.reading_id = r.reading_id
                 WHERE r.motor_id = ?
                 ORDER BY r.timestamp DESC, r.rowid DESC
                 LIMIT 1
@@ -350,9 +355,14 @@ class ReadingPredictionRepository:
                        p.anomaly_status, p.anomaly_score, p.health_index, p.maintenance_score,
                        p.risk_score, p.risk_category, p.maintenance_recommendation,
                        p.final_status, p.safety_override_triggered, p.confirmation_count,
-                       p.contributing_reasons, p.calibration_pending
+                       p.contributing_reasons, p.calibration_pending,
+                       COALESCE(aw.workflow_status, 'NEW') AS workflow_status,
+                       COALESCE(aw.assigned_engineer, '') AS assigned_engineer,
+                       COALESCE(aw.action_notes, '') AS action_notes,
+                       aw.updated_at AS workflow_updated_at
                 FROM readings r
                 INNER JOIN predictions p ON p.reading_id = r.reading_id
+                LEFT JOIN alert_workflows aw ON aw.reading_id = r.reading_id
                 WHERE r.motor_id = ?
                 ORDER BY r.timestamp DESC, r.rowid DESC
                 LIMIT ?
@@ -404,9 +414,14 @@ class ReadingPredictionRepository:
                        p.anomaly_status, p.anomaly_score, p.health_index, p.maintenance_score,
                        p.risk_score, p.risk_category, p.maintenance_recommendation,
                        p.final_status, p.safety_override_triggered, p.confirmation_count,
-                       p.contributing_reasons, p.calibration_pending
+                       p.contributing_reasons, p.calibration_pending,
+                       COALESCE(aw.workflow_status, 'NEW') AS workflow_status,
+                       COALESCE(aw.assigned_engineer, '') AS assigned_engineer,
+                       COALESCE(aw.action_notes, '') AS action_notes,
+                       aw.updated_at AS workflow_updated_at
                 FROM readings r
                 INNER JOIN predictions p ON p.reading_id = r.reading_id
+                LEFT JOIN alert_workflows aw ON aw.reading_id = r.reading_id
                 WHERE {where_sql}
                 ORDER BY r.timestamp DESC, r.rowid DESC
                 LIMIT ? OFFSET ?
@@ -423,9 +438,10 @@ class ReadingPredictionRepository:
             total_row = conn.execute("SELECT COUNT(*) AS cnt FROM readings").fetchone()
             rows = conn.execute(
                 """
-                SELECT m.motor_id, m.name, m.is_active,
-                       b.calibration_status, b.sample_count,
+                SELECT m.motor_id, m.name, m.is_active, m.configuration,
+                       b.calibration_status, b.sample_count, b.baseline_statistics,
                        r.reading_id, r.timestamp AS latest_timestamp, r.source AS latest_source,
+                       r.diagnostic_features AS latest_diagnostic_features,
                        p.predicted_class AS latest_predicted_class,
                        p.final_status AS latest_final_status,
                        p.confidence AS latest_confidence,
@@ -451,44 +467,179 @@ class ReadingPredictionRepository:
             ).fetchall()
 
         total_readings = int(total_row["cnt"]) if total_row is not None else 0
-        items = [
-            {
-                "motor_id": row["motor_id"],
-                "name": row["name"],
-                "is_active": bool(row["is_active"]),
-                "calibration_status": row["calibration_status"] or "CALIBRATING",
-                "sample_count": int(row["sample_count"]) if row["sample_count"] is not None else 0,
-                "latest_reading_id": row["reading_id"],
-                "latest_timestamp": row["latest_timestamp"],
-                "latest_source": row["latest_source"],
-                "latest_predicted_class": row["latest_predicted_class"],
-                "latest_final_status": row["latest_final_status"],
-                "latest_confidence": (
-                    float(row["latest_confidence"]) if row["latest_confidence"] is not None else None
-                ),
-                "latest_anomaly_status": row["latest_anomaly_status"],
-                "latest_anomaly_score": (
-                    float(row["latest_anomaly_score"])
-                    if row["latest_anomaly_score"] is not None
-                    else None
-                ),
-                "latest_health_index": (
-                    float(row["latest_health_index"]) if row["latest_health_index"] is not None else None
-                ),
-                "latest_maintenance_score": (
-                    int(row["latest_maintenance_score"])
-                    if row["latest_maintenance_score"] is not None
-                    else None
-                ),
-                "latest_risk_score": (
-                    float(row["latest_risk_score"]) if row["latest_risk_score"] is not None else None
-                ),
-                "latest_risk_category": row["latest_risk_category"],
-                "latest_recommendation": row["latest_recommendation"],
-            }
-            for row in rows
-        ]
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            diag = (
+                _decode_json(row["latest_diagnostic_features"])
+                if row["latest_diagnostic_features"] is not None
+                else {}
+            )
+            sim_meta = diag.get("simulation_metadata") if isinstance(diag, dict) else None
+            origin = str(sim_meta.get("origin")) if isinstance(sim_meta, dict) and sim_meta.get("origin") else None
+            is_hist = bool(
+                isinstance(sim_meta, dict)
+                and (
+                    bool(sim_meta.get("historical_replay", False))
+                    or str(sim_meta.get("origin", "")).upper() == "HISTORICAL_REPLAY"
+                )
+            )
+            items.append(
+                {
+                    "motor_id": row["motor_id"],
+                    "name": row["name"],
+                    "is_active": bool(row["is_active"]),
+                    "configuration": _decode_json(row["configuration"]),
+                    "calibration_status": row["calibration_status"] or "CALIBRATING",
+                    "sample_count": int(row["sample_count"]) if row["sample_count"] is not None else 0,
+                    "baseline_statistics": (
+                        _decode_json(row["baseline_statistics"])
+                        if row["baseline_statistics"] is not None
+                        else {}
+                    ),
+                    "latest_reading_id": row["reading_id"],
+                    "latest_timestamp": row["latest_timestamp"],
+                    "latest_source": row["latest_source"],
+                    "latest_predicted_class": row["latest_predicted_class"],
+                    "latest_final_status": row["latest_final_status"],
+                    "latest_confidence": (
+                        float(row["latest_confidence"]) if row["latest_confidence"] is not None else None
+                    ),
+                    "latest_anomaly_status": row["latest_anomaly_status"],
+                    "latest_anomaly_score": (
+                        float(row["latest_anomaly_score"])
+                        if row["latest_anomaly_score"] is not None
+                        else None
+                    ),
+                    "latest_health_index": (
+                        float(row["latest_health_index"]) if row["latest_health_index"] is not None else None
+                    ),
+                    "latest_maintenance_score": (
+                        int(row["latest_maintenance_score"])
+                        if row["latest_maintenance_score"] is not None
+                        else None
+                    ),
+                    "latest_risk_score": (
+                        float(row["latest_risk_score"]) if row["latest_risk_score"] is not None else None
+                    ),
+                    "latest_risk_category": row["latest_risk_category"],
+                    "latest_recommendation": row["latest_recommendation"],
+                    "latest_is_historical_replay": is_hist,
+                    "latest_simulation_origin": origin,
+                }
+            )
         return items, total_readings
+
+    def get_reading_motor_id(self, reading_id: str) -> str | None:
+        with self._db.read_connection() as conn:
+            row = conn.execute(
+                "SELECT motor_id FROM readings WHERE reading_id = ?",
+                (reading_id,),
+            ).fetchone()
+        return str(row["motor_id"]) if row is not None else None
+
+    def update_alert_workflow(
+        self,
+        *,
+        event_id: str,
+        reading_id: str,
+        motor_id: str,
+        workflow_status: str,
+        assigned_engineer: str,
+        action_notes: str,
+        updated_at: str,
+    ) -> dict[str, Any]:
+        with self._db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO alert_workflows (
+                    reading_id, motor_id, workflow_status, assigned_engineer, action_notes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(reading_id) DO UPDATE SET
+                    workflow_status = excluded.workflow_status,
+                    assigned_engineer = excluded.assigned_engineer,
+                    action_notes = excluded.action_notes,
+                    updated_at = excluded.updated_at
+                """,
+                (reading_id, motor_id, workflow_status, assigned_engineer, action_notes, updated_at),
+            )
+            conn.execute(
+                """
+                INSERT INTO maintenance_events (
+                    event_id, motor_id, reading_id, event_type, status, engineer, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    motor_id,
+                    reading_id,
+                    "ALERT_TRIAGE",
+                    workflow_status,
+                    assigned_engineer,
+                    action_notes,
+                    updated_at,
+                ),
+            )
+        return {
+            "reading_id": reading_id,
+            "motor_id": motor_id,
+            "workflow_status": workflow_status,
+            "assigned_engineer": assigned_engineer,
+            "action_notes": action_notes,
+            "updated_at": updated_at,
+        }
+
+    def append_maintenance_event(
+        self,
+        *,
+        event_id: str,
+        motor_id: str,
+        reading_id: str | None,
+        event_type: str,
+        status: str,
+        engineer: str,
+        notes: str,
+        created_at: str,
+    ) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO maintenance_events (
+                    event_id, motor_id, reading_id, event_type, status, engineer, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (event_id, motor_id, reading_id, event_type, status, engineer, notes, created_at),
+            )
+
+    def list_maintenance_events(
+        self,
+        motor_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT event_id, motor_id, reading_id, event_type, status, engineer, notes, created_at
+                FROM maintenance_events
+                WHERE motor_id = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (motor_id, int(limit)),
+            ).fetchall()
+        return [
+            {
+                "event_id": r["event_id"],
+                "motor_id": r["motor_id"],
+                "reading_id": r["reading_id"],
+                "event_type": r["event_type"],
+                "status": r["status"],
+                "engineer": r["engineer"],
+                "notes": r["notes"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
 
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> dict[str, Any]:
@@ -518,4 +669,8 @@ class ReadingPredictionRepository:
             "confirmation_count": int(row["confirmation_count"]),
             "contributing_reasons": _decode_json(row["contributing_reasons"]),
             "calibration_pending": bool(row["calibration_pending"]),
+            "workflow_status": row["workflow_status"] if "workflow_status" in row.keys() else "NEW",
+            "assigned_engineer": row["assigned_engineer"] if "assigned_engineer" in row.keys() else "",
+            "action_notes": row["action_notes"] if "action_notes" in row.keys() else "",
+            "workflow_updated_at": row["workflow_updated_at"] if "workflow_updated_at" in row.keys() else None,
         }

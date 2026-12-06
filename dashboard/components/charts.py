@@ -507,3 +507,187 @@ def build_simulation_gauges_chart(
     )
     return fig
 
+
+def build_condition_distribution_chart(motors: Sequence[dict[str, Any]]) -> go.Figure:
+    """Bar chart summarizing current runtime condition statuses across fleet motors."""
+    counts: dict[str, int] = {}
+    for m in motors:
+        st_label = str(m.get("latest_final_status") or "NO_DATA")
+        counts[st_label] = counts.get(st_label, 0) + 1
+    labels = list(counts.keys())
+    values = [counts[k] for k in labels]
+    color_map = {
+        "NORMAL": THEME_COLORS["low"],
+        "STOPPED": THEME_COLORS["neutral"],
+        "OVERHEAT": THEME_COLORS["high"],
+        "OVERCURRENT": THEME_COLORS["high"],
+        "UNBALANCE": THEME_COLORS["medium"],
+        "LOW_HEALTH": THEME_COLORS["high"],
+        "SENSOR_ERROR": THEME_COLORS["high"],
+        "NO_DATA": THEME_COLORS["neutral"],
+    }
+    colors = [color_map.get(lbl, THEME_COLORS["accent"]) for lbl in labels]
+    fig = go.Figure(
+        go.Bar(
+            x=labels,
+            y=values,
+            marker_color=colors,
+            text=values,
+            textposition="auto",
+        )
+    )
+    _apply_grid_style(fig, title="Motor Condition Distribution", yaxis_title="Motor Count")
+    fig.update_layout(hovermode="closest")
+    return fig
+
+
+def build_baseline_comparison_chart(
+    df: pd.DataFrame,
+    *,
+    feature_key: str,
+    title: str,
+    yaxis_title: str,
+    baseline_stats: dict[str, Any] | None,
+    calibration_ready: bool,
+) -> go.Figure:
+    """Plot current/historical trend alongside verified healthy median & ±2×MAD/scale band."""
+    fig = go.Figure()
+
+    if not df.empty and feature_key in df.columns:
+        fig.add_trace(
+            go.Scatter(
+                x=df["timestamp"],
+                y=df[feature_key],
+                mode="lines+markers",
+                name=f"Observed {feature_key}",
+                line=dict(color=THEME_COLORS["accent"], width=2),
+                marker=dict(size=5),
+            )
+        )
+        latest_ts = df["timestamp"].iloc[-1]
+        latest_val = df[feature_key].iloc[-1]
+        if pd.notna(latest_val):
+            fig.add_trace(
+                go.Scatter(
+                    x=[latest_ts],
+                    y=[latest_val],
+                    mode="markers",
+                    name="Latest Reading",
+                    marker=dict(color=THEME_COLORS["cyan"], size=11, symbol="diamond"),
+                )
+            )
+
+    if calibration_ready and baseline_stats:
+        med_val = (baseline_stats.get("median") or {}).get(feature_key)
+        scale_val = (baseline_stats.get("scale") or {}).get(feature_key)
+        if med_val is not None:
+            med_f = float(med_val)
+            fig.add_hline(
+                y=med_f,
+                line_dash="solid",
+                line_color=THEME_COLORS["low"],
+                annotation_text=f"Healthy Median ({med_f:.3f})",
+                annotation_position="top left",
+            )
+            if scale_val is not None and not df.empty:
+                band = 2.0 * float(scale_val)
+                x_vals = df["timestamp"].tolist()
+                fig.add_trace(
+                    go.Scatter(
+                        x=x_vals + x_vals[::-1],
+                        y=[med_f + band] * len(x_vals) + [med_f - band] * len(x_vals),
+                        fill="toself",
+                        fillcolor="rgba(16, 185, 129, 0.14)",
+                        line=dict(color="rgba(0,0,0,0)"),
+                        name="Healthy ±2×Scale Envelope",
+                        hoverinfo="skip",
+                    )
+                )
+
+    return _apply_grid_style(fig, title=title, yaxis_title=yaxis_title)
+
+
+def build_benchmark_metrics_chart(
+    models: Sequence[dict[str, Any]],
+    *,
+    metric: str,
+    title: str,
+) -> go.Figure:
+    names = [str(m["model"]) for m in models]
+    vals = [float(m[metric]) * 100.0 for m in models]
+    fig = go.Figure(
+        go.Bar(
+            x=names,
+            y=vals,
+            marker_color=[THEME_COLORS["accent"], THEME_COLORS["cyan"]][: len(names)],
+            text=[f"{v:.2f}%" for v in vals],
+            textposition="auto",
+        )
+    )
+    _apply_grid_style(fig, title=title, yaxis_title="Score (%)")
+    fig.update_yaxes(range=[0, 108])
+    fig.update_layout(hovermode="closest", height=300)
+    return fig
+
+
+def build_confusion_matrix_chart(
+    matrix: Sequence[Sequence[int]],
+    class_labels: Sequence[str],
+    *,
+    title: str,
+) -> go.Figure:
+    z = [list(row) for row in matrix]
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=z,
+            x=list(class_labels),
+            y=list(class_labels),
+            colorscale="Blues",
+            text=z,
+            texttemplate="%{text}",
+            showscale=False,
+        )
+    )
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor=THEME_COLORS["bg_surface"],
+        plot_bgcolor=THEME_COLORS["bg_surface"],
+        font=dict(color=THEME_COLORS["text_primary"], size=12),
+        title=dict(text=title, x=0.01),
+        xaxis_title="Predicted Class",
+        yaxis_title="True Class",
+        yaxis=dict(autorange="reversed"),
+        margin=dict(l=60, r=20, t=45, b=50),
+        height=320,
+    )
+    return fig
+
+
+def build_fault_replay_trend_chart(replay_df: pd.DataFrame) -> go.Figure:
+    """Plot backend Health Index & Risk Score progression across Simulation Replay steps."""
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=replay_df["step"],
+            y=replay_df["risk_score"],
+            mode="lines+markers",
+            name="Risk Score (0–100)",
+            line=dict(color=THEME_COLORS["high"], width=2.5),
+            marker=dict(size=7),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=replay_df["step"],
+            y=replay_df["health_index"],
+            mode="lines+markers",
+            name="Health Index (0–100)",
+            line=dict(color=THEME_COLORS["low"], width=2.2),
+            marker=dict(size=6),
+        )
+    )
+    fig.add_hline(y=65.0, line_dash="dash", line_color=THEME_COLORS["high"], annotation_text="High Risk (65)")
+    fig.add_hline(y=30.0, line_dash="dot", line_color=THEME_COLORS["medium"], annotation_text="Medium Risk (30)")
+    fig.update_yaxes(range=[-5, 105])
+    return _apply_grid_style(fig, title="Fault Scenario Replay — Backend Risk & Health Progression", yaxis_title="Score (0–100)")
+

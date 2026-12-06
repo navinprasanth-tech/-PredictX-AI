@@ -99,6 +99,34 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         FOREIGN KEY (motor_id) REFERENCES motors(motor_id) ON DELETE RESTRICT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS alert_workflows (
+        reading_id TEXT PRIMARY KEY,
+        motor_id TEXT NOT NULL,
+        workflow_status TEXT NOT NULL DEFAULT 'NEW' CHECK (
+            workflow_status IN ('NEW', 'ACKNOWLEDGED', 'UNDER_INSPECTION', 'RESOLVED')
+        ),
+        assigned_engineer TEXT NOT NULL DEFAULT '',
+        action_notes TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (reading_id) REFERENCES readings(reading_id) ON DELETE RESTRICT,
+        FOREIGN KEY (motor_id) REFERENCES motors(motor_id) ON DELETE RESTRICT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS maintenance_events (
+        event_id TEXT PRIMARY KEY,
+        motor_id TEXT NOT NULL,
+        reading_id TEXT,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        engineer TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (motor_id) REFERENCES motors(motor_id) ON DELETE RESTRICT,
+        FOREIGN KEY (reading_id) REFERENCES readings(reading_id) ON DELETE RESTRICT
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_motors_is_active ON motors(is_active)",
     "CREATE INDEX IF NOT EXISTS idx_readings_motor_timestamp ON readings(motor_id, timestamp DESC)",
     "CREATE INDEX IF NOT EXISTS idx_readings_timestamp ON readings(timestamp DESC)",
@@ -106,6 +134,8 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_predictions_reading_id ON predictions(reading_id)",
     "CREATE INDEX IF NOT EXISTS idx_predictions_risk_category ON predictions(risk_category)",
     "CREATE INDEX IF NOT EXISTS idx_baselines_status ON motor_baselines(calibration_status)",
+    "CREATE INDEX IF NOT EXISTS idx_alert_workflows_motor ON alert_workflows(motor_id, workflow_status)",
+    "CREATE INDEX IF NOT EXISTS idx_maint_events_motor_time ON maintenance_events(motor_id, created_at DESC)",
 )
 
 
