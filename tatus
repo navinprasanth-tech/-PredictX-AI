@@ -1,0 +1,22 @@
+warning: in the working copy of 'backend/database.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/main.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/repositories.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/schemas.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'backend/services.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/api_client.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/app.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/components/__init__.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/components/charts.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/components/motor_cards.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/components/sidebar.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/components/status_indicators.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'dashboard/config.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'ml/risk.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/run_simulation.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'simulator/generate_data.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'simulator/motor_simulator.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_api.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_dashboard.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_simulation_lab.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/test_simulator.py', LF will be replaced by CRLF the next time Git touches it
+tests/test_api.py:377: new blank line at EOF.
