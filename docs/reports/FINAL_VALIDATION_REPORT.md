@@ -109,7 +109,7 @@ Executed full test suite after all final code edits:
 
 1. **Sensor Scale Calibration Scope:** Default safety thresholds (`vib_std >= 0.35 m/s²`, `current_rms >= 0.25 A`, `temp_C >= 60.0 °C`) and the pretrained RF training domain originate from the ACS37800/MPU6050 bench dataset (`references/multisensor_reference`) with gravity retained (`~9.0–9.4 m/s²`) and low bench current (`~0.22 A`). Physical motors drawing larger currents require recalibrating thresholds/model or edge scaling.
 2. **Sequential Replay State Effect:** Submitting `Simulation Lab` windows directly against an active production `motor_id` updates that motor's live EMA health state in memory until the next readings arrive; interactive experiments should use a dedicated sandbox `motor_id`.
-3. **Runtime SQLite Tracking in Git:** `data/predictx.db` is currently tracked in Git and should be untracked prior to pushing (detailed in `GITHUB_READINESS_REPORT.md`).
+3. **Runtime SQLite Tracking in Git:** `data/predictx.db` is currently tracked in Git and should be untracked prior to pushing (detailed in `docs/reports/GITHUB_READINESS_REPORT.md`).
 
 ---
 

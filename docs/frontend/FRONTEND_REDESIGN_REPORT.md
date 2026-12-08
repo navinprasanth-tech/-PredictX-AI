@@ -1,7 +1,7 @@
 # PredictX AI — Complete Professional Frontend Redesign Report (`FRONTEND_REDESIGN_REPORT.md`)
 
 **Git Branch:** `feature/predictx-ai-professional-dashboard`  
-**Scope:** Complete SCADA-inspired dark industrial Streamlit frontend redesign (`dashboard/`), backward-compatible backend metadata/verification/alert-workflow extensions (`backend/`), comprehensive automated testing (`tests/`), and technical documentation (`FRONTEND_REDESIGN_REPORT.md`, `HARDWARE_INTEGRATION_GUIDE.md`).
+**Scope:** Complete SCADA-inspired dark industrial Streamlit frontend redesign (`dashboard/`), backward-compatible backend metadata/verification/alert-workflow extensions (`backend/`), comprehensive automated testing (`tests/`), and technical documentation (`docs/frontend/FRONTEND_REDESIGN_REPORT.md`, `docs/hardware/HARDWARE_INTEGRATION_GUIDE.md`).
 
 ---
 
@@ -78,7 +78,7 @@ All Step 2–7 models, 8-feature contracts, `motor_baselines` stats (`CALIBRATIN
 ## 8. Real-Time Monitoring Preparation & Benchmark Lab
 
 - **ESP32-S3 Readiness:** Page 8 explicitly identifies planned `MPU6050`, `MLX90614`, `ACS37800`, `Hall-effect RPM`, and `ESP32-S3 Wi-Fi` hardware as **Not Connected** and monitors UTC reading age (`FRESH` vs `STALE` vs `MISSING` vs `SENSOR_ERROR`).
-- **Benchmark Lab:** Uses `@st.cache_data` static datasets grounded verbatim in [`STEP4A_CWRU_REPORT.md`](file:///d:/PredictX_AI/STEP4A_CWRU_REPORT.md), [`STEP4C_REPORT.md`](file:///d:/PredictX_AI/STEP4C_REPORT.md), [`MODEL_AUDIT.md`](file:///d:/PredictX_AI/MODEL_AUDIT.md), and [`model_manifest.json`](file:///d:/PredictX_AI/model_manifest.json), clearly labeling offline CWRU (`16` files / `450` windows / `23` features) and Paderborn (`240` files / `960` windows / `77` features across `3` physical specimens) results as historical reports separate from the deployed 8-feature RF model.
+- **Benchmark Lab:** Uses `@st.cache_data` static datasets grounded verbatim in [`STEP4A_CWRU_REPORT.md`](../benchmark-reports/STEP4A_CWRU_REPORT.md), [`STEP4C_REPORT.md`](../benchmark-reports/STEP4C_REPORT.md), [`MODEL_AUDIT.md`](../reports/MODEL_AUDIT.md), and [`model_manifest.json`](../../model_manifest.json), clearly labeling offline CWRU (`16` files / `450` windows / `23` features) and Paderborn (`240` files / `960` windows / `77` features across `3` physical specimens) results as historical reports separate from the deployed 8-feature RF model.
 
 ---
 

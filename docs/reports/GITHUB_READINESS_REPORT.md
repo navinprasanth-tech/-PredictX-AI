@@ -52,7 +52,7 @@ git rm --cached data/predictx.db
 git status
 
 # 4. Stage validated source, tests, and documentation
-git add backend/ dashboard/ ml/ simulator/ scripts/ tests/ FINAL_VALIDATION_REPORT.md AI_PREDICTION_VALIDATION.md GITHUB_READINESS_REPORT.md .gitignore
+git add backend/ dashboard/ ml/ simulator/ scripts/ tests/ docs/ README.md .gitignore
 
 # 5. Commit and push to feature branch
 git commit -m "Validate AI pipeline, separate calibration/verification, fix timestamps and explainability"

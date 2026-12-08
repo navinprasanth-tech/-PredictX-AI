@@ -395,7 +395,7 @@ Gives every motor an engineering identity ("Motor Passport") that governs calibr
    - `Sensor Errors` (motors whose latest status is `SENSOR_ERROR`).
 4. **Fleet Sensor Connectivity & Freshness Table:** Columns `Motor ID`, `Active`, `Data Source`, `Last Reading (UTC)`, `Freshness / Replay State`, `Sensor Validity`, and `Baseline Verification`.
 5. **Planned ESP32-S3 Edge Sensor Architecture Table (`PLANNED_ESP32_SENSOR_STACK`):** Documents planned subsystems (`MPU6050`, `MLX90614`, `ACS37800`, `Hall-Effect RPM Sensor`, `ESP32-S3 Wi-Fi Gateway`), all explicitly marked `Planned (Not Connected)`.
-6. **Expected Hardware HTTP Payload Contracts Expander:** Documents JSON contracts for `POST /api/v1/motors/{id}/readings` (Option A raw windows) and `POST /api/v1/motors/{id}/readings/features` (Option B edge-extracted 8 features) and references `HARDWARE_INTEGRATION_GUIDE.md`.
+6. **Expected Hardware HTTP Payload Contracts Expander:** Documents JSON contracts for `POST /api/v1/motors/{id}/readings` (Option A raw windows) and `POST /api/v1/motors/{id}/readings/features` (Option B edge-extracted 8 features) and references `docs/hardware/HARDWARE_INTEGRATION_GUIDE.md`.
 
 #### C. Data Flow
 - Probes `client.check_health()` (`GET /api/v1/health`) and `client.get_overview()` (`GET /api/v1/overview`).
@@ -697,7 +697,7 @@ flowchart LR
 | **ESP32-S3 Wi-Fi Gateway** | Configurable periodic batch HTTP POST (~`2 s` target, **not** per 100 Hz sample) | Buffers sensor windows and transmits `source="HARDWARE"` payloads |
 
 ### Clear Implementation Status
-- **Implemented in Software:** FastAPI ingestion schemas & routes (`/readings` for raw arrays and `/readings/features` for edge-extracted 8 features), `source="HARDWARE"` vs `"SIMULATED"` declared-source persistence and UI badges (without device-level cryptographic authentication), freshness/stale detection, DS18B20-style `-127.0 °C` disconnect sentinel rejection (`validate_temperature()`), per-motor baselines, ML inference, and HTTP contract documentation (`HARDWARE_INTEGRATION_GUIDE.md`, Page 8).
+- **Implemented in Software:** FastAPI ingestion schemas & routes (`/readings` for raw arrays and `/readings/features` for edge-extracted 8 features), `source="HARDWARE"` vs `"SIMULATED"` declared-source persistence and UI badges (without device-level cryptographic authentication), freshness/stale detection, DS18B20-style `-127.0 °C` disconnect sentinel rejection (`validate_temperature()`), per-motor baselines, ML inference, and HTTP contract documentation (`docs/hardware/HARDWARE_INTEGRATION_GUIDE.md`, Page 8).
 - **Planned / Not Connected:** Physical ESP32-S3 firmware deployment, real Wi-Fi gateway device provisioning, and physical sensor wiring (including `MLX90614` I²C disconnect/fault-code mapping, which is **not implemented** in software yet).
 - **Requires Physical Bench Validation Before Production:** Hardware-specific disconnect/error mapping (such as MLX90614 IR fault flags vs DS18B20 `-127 °C`), threshold re-calibration (`vib_std_threshold`, `current_rms_threshold`, `temperature_threshold_c`), hardware current scaling relative to the `0.25 A` bench model, EMI/noise verification, device authentication, and sustained sampling cadence validation on target motors.
 
@@ -901,7 +901,7 @@ Exact inventory of every Python file present in `dashboard/` (verified from file
 | `RandomForestClassifier` confidence = `max(predict_proba)` | **VERIFIED** | `ml/inference.py` (`predict_from_features()`) |
 | Calibration vs verification states (`6` canonical states + legacy handling) | **VERIFIED** | `backend/schemas.py`, `backend/services.py` (`_resolve_verification_status`) |
 | `temp_C` bounds `[-55, 125]` & DS18B20 `-127.0` sentinel vs MLX90614 unverified status | **VERIFIED** | `ml/feature_extraction/motor_features.py`, `dashboard/config.py` |
-| Pretrained model provenance (`919` raw / `833` real vectors, `synthetic_augmentation_used: False`) | **VERIFIED** | `model_manifest.json`, `models/pretrained/ATTRIBUTION.md`, `MODEL_AUDIT.md`, `STEP2_REPORT.md` |
+| Pretrained model provenance (`919` raw / `833` real vectors, `synthetic_augmentation_used: False`) | **VERIFIED** | `model_manifest.json`, `models/pretrained/ATTRIBUTION.md`, `docs/reports/MODEL_AUDIT.md`, `docs/benchmark-reports/STEP2_REPORT.md` |
 | Declared `source="HARDWARE"` (no cryptographic device auth) & physical sensors NOT connected | **VERIFIED** | `backend/schemas.py`, `backend/main.py`, `dashboard/pages/8_System_and_Sensor_Monitoring.py` |
-| Paderborn 3-specimen (`K001`, `KA01`, `KI01`) `recording_id` CV overlap caveat | **VERIFIED** | `STEP4C_REPORT.md` & `dashboard/components/benchmarks.py` |
+| Paderborn 3-specimen (`K001`, `KA01`, `KI01`) `recording_id` CV overlap caveat | **VERIFIED** | `docs/benchmark-reports/STEP4C_REPORT.md` & `dashboard/components/benchmarks.py` |
 | Live ESP32-S3 hardware connection, MLX90614 I²C faults, & production current scaling | **NOT IMPLEMENTED / UNVERIFIED** | Explicitly marked planned / requiring physical bench validation |
