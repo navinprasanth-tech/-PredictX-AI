@@ -75,7 +75,7 @@ For detailed walkthroughs and complete technical documentation, see:
 
 | Name | Roll Number | Role |
 | :--- | :--- | :--- |
-| `[Add team member 1 name]` | `[Add roll number]` | `[Add role]` |
+| `Bala kamal G` | `7376252EE` | `[Add role]` |
 | `[Add team member 2 name]` | `[Add roll number]` | `[Add role]` |
 | `[Add team member 3 name]` | `[Add roll number]` | `[Add role]` |
 | `[Add team member 4 name]` | `[Add roll number]` | `[Add role]` |
