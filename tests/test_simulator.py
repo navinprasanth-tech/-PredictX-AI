@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import numpy as np
 import pytest
 
@@ -45,9 +47,10 @@ def test_dynamic_motor_counts_and_dimensions(motor_count: int) -> None:
 
 def test_arbitrary_motor_ids_and_seed_reproducibility() -> None:
     custom_ids = ["conveyor_north", "pump_west", "compressor_3"]
-    sim_a = MultiMotorSimulator(motor_ids=custom_ids, seed=99)
-    sim_b = MultiMotorSimulator(motor_ids=custom_ids, seed=99)
-    sim_c = MultiMotorSimulator(motor_ids=custom_ids, seed=100)
+    anchor = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    sim_a = MultiMotorSimulator(motor_ids=custom_ids, seed=99, start_time=anchor)
+    sim_b = MultiMotorSimulator(motor_ids=custom_ids, seed=99, start_time=anchor)
+    sim_c = MultiMotorSimulator(motor_ids=custom_ids, seed=100, start_time=anchor)
 
     out_a = sim_a.simulate_baseline_calibration(n_windows=6)
     out_b = sim_b.simulate_baseline_calibration(n_windows=6)
@@ -109,3 +112,26 @@ def test_gradual_temperature_and_vibration_trends() -> None:
         generate_window_record(motor_id="", scenario="NORMAL")
     with pytest.raises(ValueError):
         generate_window_record(motor_id="m1", scenario="NON_EXISTENT")
+
+
+def test_simulation_timestamps_utc_and_historical_replay_flags() -> None:
+    before = datetime.now(timezone.utc)
+    live_rec = generate_window_record(motor_id="m_live", scenario="NORMAL", seed=11)
+    live_series = generate_motor_series("m_live", scenarios="NORMAL", n_windows=4, seed=12)
+    sim_live = MultiMotorSimulator(motor_ids=["m_live"], seed=13)
+    sim_batch = sim_live.simulate_healthy_operation(n_windows=3)["m_live"]
+    after = datetime.now(timezone.utc)
+
+    for rec in [live_rec, *live_series, *sim_batch]:
+        dt = datetime.fromisoformat(rec.timestamp)
+        assert dt.tzinfo is not None
+        assert rec.is_historical_replay is False
+        assert abs((after - dt).total_seconds()) < 30.0
+        assert dt >= before - timedelta(seconds=10)
+
+    hist_series = generate_motor_series("m_hist", scenarios="OVERHEAT", n_windows=3, seed=14, historical_replay=True)
+    sim_hist = MultiMotorSimulator(motor_ids=["m_hist"], seed=14, historical_replay=True)
+    hist_batch = sim_hist.simulate_known_fault("OVERHEAT", n_windows=3)["m_hist"]
+    for rec in [*hist_series, *hist_batch]:
+        assert rec.is_historical_replay is True
+        assert datetime.fromisoformat(rec.timestamp).year == 2026

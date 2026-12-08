@@ -282,3 +282,97 @@ def test_history_pagination_time_filter_and_overview_endpoint(tmp_path: Path) ->
     assert by_id["m-hot"]["latest_final_status"] == "OVERHEAT"
     assert by_id["m-hot"]["latest_risk_score"] > by_id["m-ok"]["latest_risk_score"]
 
+
+def test_smart_onboarding_baseline_verification_and_alert_workflow(tmp_path: Path) -> None:
+    client = _make_client(tmp_path, min_baseline_samples=5)
+
+    # Mode 2 Existing/Used Motor must NOT auto-verify healthy even after min_samples collected
+    reg = client.post(
+        "/api/v1/motors",
+        json={
+            "motor_id": "used-pump-7",
+            "name": "Used Coolant Pump 7",
+            "configuration": {
+                "baseline_min_samples": 5,
+                "passport": {
+                    "onboarding_mode": "EXISTING_USED_MOTOR",
+                    "motor_type": "3-Phase TEFC",
+                    "approximate_age_years": 4.5,
+                    "operating_hours": 18200.0,
+                    "initial_condition": "NEEDS_INSPECTION",
+                    "inspection_approved": False,
+                },
+            },
+        },
+    )
+    assert reg.status_code == 201
+    assert reg.json()["verification_status"] == "NOT_CALIBRATED"
+
+    healthy_series = generate_motor_series("used-pump-7", scenarios="NORMAL", n_windows=5, seed=77)
+    cal_resp = client.post(
+        "/api/v1/motors/used-pump-7/baseline/start",
+        json={
+            "confirm_healthy": True,
+            "min_samples": 5,
+            "require_inspection_approval": True,
+            "samples": [
+                {
+                    "vibration_samples": r.vibration_xyz.tolist(),
+                    "current_samples": r.current_samples.tolist(),
+                    "rpm": float(r.raw_rpm),
+                    "temp_c": float(r.temp_C),
+                    "is_healthy": True,
+                    "scenario_label": r.scenario_label,
+                }
+                for r in healthy_series
+            ],
+        },
+    )
+    assert cal_resp.status_code == 200
+    assert cal_resp.json()["calibration_status"] == "READY"
+    assert cal_resp.json()["verification_status"] == "PENDING_HEALTH_VERIFICATION"
+
+    # Approval requires healthy_condition_confirmed=True
+    bad_approve = client.post(
+        "/api/v1/motors/used-pump-7/baseline/verify",
+        json={"decision": "APPROVE", "healthy_condition_confirmed": False, "reviewer": "alice"},
+    )
+    assert bad_approve.status_code == 400
+
+    approved = client.post(
+        "/api/v1/motors/used-pump-7/baseline/verify",
+        json={
+            "decision": "APPROVE",
+            "healthy_condition_confirmed": True,
+            "reviewer": "alice",
+            "inspection_notes": "Alignment & bearings checked",
+        },
+    )
+    assert approved.status_code == 200
+    assert approved.json()["verification_status"] == "VERIFIED_HEALTHY_BASELINE"
+
+    # Send overheat alert & test persistent workflow state transition
+    hot_rec = generate_window_record("used-pump-7", scenario="OVERHEAT", seed=88)
+    reading_res = client.post("/api/v1/motors/used-pump-7/readings", json=_reading_payload_from_sim(hot_rec))
+    assert reading_res.status_code == 201
+    reading_id = reading_res.json()["reading_id"]
+
+    wf = client.patch(
+        f"/api/v1/alerts/{reading_id}",
+        json={
+            "workflow_status": "UNDER_INSPECTION",
+            "assigned_engineer": "bob",
+            "action_notes": "Checking cooling fan",
+        },
+    )
+    assert wf.status_code == 200
+    assert wf.json()["workflow_status"] == "UNDER_INSPECTION"
+
+    latest = client.get("/api/v1/motors/used-pump-7/latest").json()["latest"]
+    assert latest["workflow_status"] == "UNDER_INSPECTION"
+    assert latest["assigned_engineer"] == "bob"
+
+    events = client.get("/api/v1/motors/used-pump-7/maintenance-events").json()
+    assert events["total"] >= 3
+
+

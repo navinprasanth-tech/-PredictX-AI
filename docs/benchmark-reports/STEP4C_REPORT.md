@@ -14,7 +14,7 @@
 | [`ml/feature_extraction/paderborn_features.py`](file:///d:/PredictX_AI/ml/feature_extraction/paderborn_features.py) | Extracts 77 multi-sensor features (`19` `vib_*`, `19` `curr1_*`, `19` `curr2_*`, `20` `speed`/`torque`/`force`/`temp` summary & trend features) and builds a metadata-separated feature table (`PADERBORN_METADATA_COLUMNS` + `PADERBORN_FEATURE_NAMES`). |
 | [`ml/benchmarks.py`](file:///d:/PredictX_AI/ml/benchmarks.py) | Runs recording-grouped `StratifiedGroupKFold` benchmarks with strict per-fold recording-overlap rejection and label-leakage rejection (`RandomForest`, `SVM_RBF`, and optional `XGBoost` when `xgboost` is installed). |
 | [`tests/test_paderborn_pipeline.py`](file:///d:/PredictX_AI/tests/test_paderborn_pipeline.py) | 5 unit tests covering all 240 MAT files, non-interpolated native multi-rate windowing, 77-feature ordering & frequency/slope math, recording-level split/benchmark leakage guards, and invalid-input validation. |
-| [`STEP4C_REPORT.md`](file:///d:/PredictX_AI/STEP4C_REPORT.md) | This Step 4C technical report. |
+| [`STEP4C_REPORT.md`](STEP4C_REPORT.md) | This Step 4C technical report. |
 
 ---
 

@@ -58,5 +58,8 @@ dist/
 *.db-wal
 *.db-shm
 *.sqlite-journal
+*.db
+
+
 
     

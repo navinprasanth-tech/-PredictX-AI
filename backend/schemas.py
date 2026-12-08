@@ -60,8 +60,36 @@ def _validate_motor_id_value(motor_id: str) -> str:
     return motor_id
 
 
+class MotorPassportSchema(BaseModel):
+    """Optional engineering passport metadata for smart motor onboarding (stored in configuration JSON)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    onboarding_mode: Literal[
+        "NEW_MOTOR",
+        "EXISTING_USED_MOTOR",
+        "UNKNOWN_CONDITION",
+    ] = "NEW_MOTOR"
+    motor_type: str = ""
+    manufacturer: str = ""
+    power_rating_kw: float | None = Field(default=None, ge=0.0, le=100000.0)
+    installation_date: str | None = None
+    approximate_age_years: float | None = Field(default=None, ge=0.0, le=150.0)
+    operating_hours: float | None = Field(default=None, ge=0.0, le=10000000.0)
+    location: str = ""
+    initial_condition: Literal[
+        "UNKNOWN",
+        "VERIFIED_HEALTHY",
+        "NEEDS_INSPECTION",
+        "DEGRADED",
+    ] = "UNKNOWN"
+    maintenance_history: str = ""
+    bearing_replacement_history: str = ""
+    inspection_approved: bool = False
+
+
 class MotorConfigurationSchema(BaseModel):
-    """Per-motor health threshold and calibration configuration."""
+    """Per-motor health threshold, calibration, and onboarding passport configuration."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -80,6 +108,7 @@ class MotorConfigurationSchema(BaseModel):
     baseline_min_samples: int = Field(
         default=DEFAULT_MIN_CALIBRATION_SAMPLES, ge=3, le=500
     )
+    passport: MotorPassportSchema = Field(default_factory=MotorPassportSchema)
 
 
 class MotorCreateRequest(BaseModel):
@@ -128,6 +157,17 @@ class MotorUpdateRequest(BaseModel):
         return None
 
 
+VerificationStatus = Literal[
+    "NOT_CALIBRATED",
+    "COLLECTING_SAMPLES",
+    "CALIBRATION_READY",
+    "PENDING_HEALTH_VERIFICATION",
+    "PROVISIONAL_BASELINE",
+    "VERIFIED_HEALTHY_BASELINE",
+    "BASELINE_NEEDS_REVIEW",
+]
+
+
 class MotorResponse(BaseModel):
     """Registered motor representation including baseline calibration state."""
 
@@ -138,6 +178,7 @@ class MotorResponse(BaseModel):
     is_active: bool
     configuration: MotorConfigurationSchema
     calibration_status: Literal["CALIBRATING", "READY"]
+    verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
     baseline_updated_at: str | None = None
 
@@ -295,6 +336,10 @@ class ReadingAnalysisResponse(BaseModel):
     recommended_action: str
     contributing_reasons: list[str]
     calibration_pending: bool
+    workflow_status: Literal["NEW", "ACKNOWLEDGED", "UNDER_INSPECTION", "RESOLVED"] = "NEW"
+    assigned_engineer: str = ""
+    action_notes: str = ""
+    workflow_updated_at: str | None = None
     safety_override_triggered: bool
     confirmation_count: int
 
@@ -362,8 +407,21 @@ class BaselineStartRequest(BaseModel):
         description="Explicit confirmation that the motor is in verified healthy condition.",
     )
     min_samples: int | None = Field(default=None, ge=3, le=500)
-    reset_existing: bool = True
+    reset_existing: bool = False
+    require_inspection_approval: bool = False
+    inspection_notes: str = ""
     samples: list[BaselineSampleInput] | None = None
+
+
+class BaselineVerifyRequest(BaseModel):
+    """Engineer inspection verification step separating sample count from healthy approval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["APPROVE", "REJECT", "REVIEW_REQUIRED"]
+    healthy_condition_confirmed: bool = False
+    reviewer: str = Field(default="engineer", min_length=1, max_length=128)
+    inspection_notes: str = Field(default="", max_length=1000)
 
 
 class BaselineResponse(BaseModel):
@@ -371,9 +429,11 @@ class BaselineResponse(BaseModel):
 
     motor_id: str
     calibration_status: Literal["CALIBRATING", "READY"]
+    verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
     min_samples: int
     updated_at: str | None = None
+    verification_details: dict[str, Any] = Field(default_factory=dict)
     baseline_statistics: dict[str, Any]
 
 
@@ -403,6 +463,10 @@ class HistoricalRecordResponse(BaseModel):
     confirmation_count: int
     contributing_reasons: list[str]
     calibration_pending: bool
+    workflow_status: Literal["NEW", "ACKNOWLEDGED", "UNDER_INSPECTION", "RESOLVED"] = "NEW"
+    assigned_engineer: str = ""
+    action_notes: str = ""
+    workflow_updated_at: str | None = None
 
 
 class LatestMotorReadingResponse(BaseModel):
@@ -430,6 +494,7 @@ class OverviewMotorSummary(BaseModel):
     name: str
     is_active: bool
     calibration_status: Literal["CALIBRATING", "READY"]
+    verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
     latest_reading_id: str | None = None
     latest_timestamp: str | None = None
@@ -444,6 +509,8 @@ class OverviewMotorSummary(BaseModel):
     latest_risk_score: float | None = None
     latest_risk_category: Literal["LOW", "MEDIUM", "HIGH"] | None = None
     latest_recommendation: str | None = None
+    latest_is_historical_replay: bool = False
+    latest_simulation_origin: str | None = None
 
 
 class FleetOverviewResponse(BaseModel):
@@ -455,11 +522,57 @@ class FleetOverviewResponse(BaseModel):
     high_risk_motor_count: int
     medium_risk_motor_count: int
     low_risk_motor_count: int
+    healthy_motor_count: int = 0
     calibrating_motor_count: int
     ready_motor_count: int
+    verified_baseline_motor_count: int = 0
+    pending_verification_motor_count: int = 0
+    needs_review_baseline_motor_count: int = 0
     total_readings: int
     model_ready: bool
     motors: list[OverviewMotorSummary]
+
+
+class AlertWorkflowUpdateRequest(BaseModel):
+    """Persistent alert triage state transition for an existing reading/alert."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_status: Literal["NEW", "ACKNOWLEDGED", "UNDER_INSPECTION", "RESOLVED"]
+    assigned_engineer: str = Field(default="", max_length=128)
+    action_notes: str = Field(default="", max_length=1000)
+
+
+class AlertWorkflowResponse(BaseModel):
+    """Updated alert triage state persisted in SQLite."""
+
+    reading_id: str
+    motor_id: str
+    workflow_status: Literal["NEW", "ACKNOWLEDGED", "UNDER_INSPECTION", "RESOLVED"]
+    assigned_engineer: str
+    action_notes: str
+    updated_at: str
+
+
+class MaintenanceEventResponse(BaseModel):
+    """Append-only maintenance or baseline inspection audit event."""
+
+    event_id: str
+    motor_id: str
+    reading_id: str | None = None
+    event_type: str
+    status: str
+    engineer: str
+    notes: str
+    created_at: str
+
+
+class MaintenanceEventListResponse(BaseModel):
+    """List of recorded maintenance and baseline verification events for one motor."""
+
+    motor_id: str
+    total: int
+    events: list[MaintenanceEventResponse]
 
 
 class HealthReadinessResponse(BaseModel):

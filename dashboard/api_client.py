@@ -199,8 +199,24 @@ class PredictXAPIClient:
             json_body=payload,
         )
 
+    def verify_baseline(self, motor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Submit engineer verification decision (APPROVE / REJECT / REVIEW_REQUIRED)."""
+        return self._request(
+            "POST",
+            f"/motors/{quote(motor_id, safe='')}/baseline/verify",
+            json_body=payload,
+        )
+
     def get_latest_reading(self, motor_id: str) -> dict[str, Any]:
         return self._request("GET", f"/motors/{quote(motor_id, safe='')}/latest")
+
+    def submit_sensor_reading(self, motor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Submit raw 150 vib + 500 current + rpm + temp_c window to POST /readings."""
+        return self._request(
+            "POST",
+            f"/motors/{quote(motor_id, safe='')}/readings",
+            json_body=payload,
+        )
 
     def submit_feature_reading(self, motor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Submit pre-extracted 8-feature reading to POST /api/v1/motors/{motor_id}/readings/features."""
@@ -208,6 +224,22 @@ class PredictXAPIClient:
             "POST",
             f"/motors/{quote(motor_id, safe='')}/readings/features",
             json_body=payload,
+        )
+
+    def update_alert_workflow(self, reading_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist alert workflow transition (NEW/ACKNOWLEDGED/UNDER_INSPECTION/RESOLVED)."""
+        return self._request(
+            "PATCH",
+            f"/alerts/{quote(reading_id, safe='')}",
+            json_body=payload,
+        )
+
+    def list_maintenance_events(self, motor_id: str, *, limit: int = 50) -> dict[str, Any]:
+        """Fetch append-only maintenance & baseline verification events for a motor."""
+        return self._request(
+            "GET",
+            f"/motors/{quote(motor_id, safe='')}/maintenance-events",
+            params={"limit": int(limit)},
         )
 
     def get_motor_history(

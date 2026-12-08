@@ -13,12 +13,16 @@ from backend.config import Settings, get_settings
 from backend.database import DatabaseOperationError
 from backend.dependencies import get_backend_service
 from backend.schemas import (
+    AlertWorkflowResponse,
+    AlertWorkflowUpdateRequest,
     BaselineResponse,
     BaselineStartRequest,
+    BaselineVerifyRequest,
     FeatureReadingCreateRequest,
     FleetOverviewResponse,
     HealthReadinessResponse,
     LatestMotorReadingResponse,
+    MaintenanceEventListResponse,
     MotorCreateRequest,
     MotorHistoryResponse,
     MotorListResponse,
@@ -187,6 +191,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         service: PredictXBackendService = Depends(get_backend_service),
     ) -> BaselineResponse:
         return service.get_baseline(motor_id)
+
+    @router.post(
+        "/motors/{motor_id}/baseline/verify",
+        response_model=BaselineResponse,
+        tags=["Baseline Calibration"],
+    )
+    def verify_baseline_status(
+        motor_id: str,
+        payload: BaselineVerifyRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> BaselineResponse:
+        return service.verify_baseline(motor_id, payload)
+
+    @router.patch(
+        "/alerts/{reading_id}",
+        response_model=AlertWorkflowResponse,
+        tags=["Alerts & Maintenance"],
+    )
+    def update_alert_workflow(
+        reading_id: str,
+        payload: AlertWorkflowUpdateRequest,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> AlertWorkflowResponse:
+        return service.update_alert_workflow(reading_id, payload)
+
+    @router.get(
+        "/motors/{motor_id}/maintenance-events",
+        response_model=MaintenanceEventListResponse,
+        tags=["Alerts & Maintenance"],
+    )
+    def list_maintenance_events(
+        motor_id: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> MaintenanceEventListResponse:
+        return service.list_maintenance_events(motor_id, limit=limit)
 
     @router.get(
         "/motors/{motor_id}/latest",
