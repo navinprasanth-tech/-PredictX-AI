@@ -102,6 +102,45 @@ def apply_industrial_theme() -> None:
         .px-mono {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }}
+        .px-hero-card {{
+            background-color: {THEME_COLORS["bg_surface"]};
+            border: 1px solid {THEME_COLORS["border"]};
+            border-radius: 12px;
+            padding: 1.15rem 1.35rem;
+            height: 100%;
+        }}
+        .px-hero-label {{
+            font-size: 0.74rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: {THEME_COLORS["text_muted"]};
+            margin-bottom: 0.3rem;
+        }}
+        .px-hero-status {{
+            font-size: 1.75rem;
+            font-weight: 700;
+            line-height: 1.15;
+            margin-bottom: 0.35rem;
+        }}
+        .px-hero-detail {{
+            font-size: 0.92rem;
+            color: {THEME_COLORS["text_primary"]};
+            opacity: 0.9;
+        }}
+        .px-sensor-card {{
+            background-color: {THEME_COLORS["bg_surface"]};
+            border: 1px solid {THEME_COLORS["border"]};
+            border-radius: 10px;
+            padding: 0.9rem 1rem;
+            height: 100%;
+        }}
+        .px-sensor-val {{
+            font-size: 1.65rem;
+            font-weight: 700;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            color: {THEME_COLORS["text_primary"]};
+            line-height: 1.2;
+        }}
         </style>
         """,
         unsafe_allow_html=True,
