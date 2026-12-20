@@ -45,8 +45,13 @@ def main() -> None:
         ],
         "Research & Benchmarks": [
             st.Page(
+                "pages/dataset_model_insights.py",
+                title="Dataset & Model Insights",
+                icon=":material/insights:",
+            ),
+            st.Page(
                 "pages/6_Model_Benchmark_Lab.py",
-                title="Research & Benchmarks",
+                title="Model Benchmark Lab",
                 icon=":material/analytics:",
             ),
         ],
@@ -88,7 +93,7 @@ def main() -> None:
             ),
         ],
     }
-    nav = st.navigation(pages, position="sidebar", expanded=4)
+    nav = st.navigation(pages, position="sidebar", expanded=5)
     nav.run()
 
 
