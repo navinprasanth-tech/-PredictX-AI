@@ -14,6 +14,10 @@ import streamlit as st
 
 from dashboard.api_client import APIClientError, HealthCheckResult
 from dashboard.components.charts import build_class_probabilities_chart
+from dashboard.components.explain_quality import (
+    render_ai_fault_explanation_section,
+    render_sensor_quality_section,
+)
 from dashboard.components.live_simulation import format_live_condition_label, normalize_analysis_payload
 from dashboard.components.sidebar import render_sidebar
 from dashboard.components.status_indicators import (
@@ -310,6 +314,20 @@ def main() -> None:
         probs = analysis.get("class_probabilities") or {}
         if probs:
             st.plotly_chart(build_class_probabilities_chart(probs), width="stretch")
+
+        st.divider()
+        st.markdown("### A. AI Fault Explanation")
+        render_ai_fault_explanation_section(
+            analysis.get("fault_explanation"),
+            key_prefix="mt_exp",
+        )
+
+        st.divider()
+        st.markdown("### B. Sensor Data Quality")
+        render_sensor_quality_section(
+            analysis.get("sensor_quality"),
+            key_prefix="mt_qual",
+        )
 
 
 if __name__ == "__main__":

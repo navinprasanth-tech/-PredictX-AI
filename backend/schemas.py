@@ -327,6 +327,55 @@ class FeatureReadingCreateRequest(BaseModel):
         return val
 
 
+class SensorQualityReportSchema(BaseModel):
+    """Per-reading intelligent sensor data quality evaluation summary."""
+
+    quality_event_id: str | None = None
+    motor_id: str
+    reading_id: str | None = None
+    timestamp: str
+    source: str = "SIMULATED"
+    overall_status: Literal["VALID", "WARNING", "INVALID", "STALE"]
+    quality_score: float
+    suitable_for_inference: bool
+    baseline_eligible: bool | None = None
+    detected_issues: list[str] = Field(default_factory=list)
+    sensor_results: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    explanation: str
+    score_formula: str | None = None
+
+
+class SensorQualityHistoryResponse(BaseModel):
+    """Recent sensor quality events and summary status counts for one motor."""
+
+    motor_id: str
+    total_events: int
+    status_counts: dict[str, int]
+    events: list[SensorQualityReportSchema]
+
+
+class FaultExplanationSchema(BaseModel):
+    """Model-specific AI Fault Explanation payload (Random Forest tree-path attributions)."""
+
+    explanation_id: str | None = None
+    reading_id: str | None = None
+    prediction_id: str | None = None
+    motor_id: str | None = None
+    timestamp: str | None = None
+    predicted_class: str
+    confidence: float
+    method: str
+    shap_available: bool = False
+    base_value: float
+    reconstructed_probability: float | None = None
+    feature_contributions: dict[str, float]
+    global_feature_importances: dict[str, float] = Field(default_factory=dict)
+    top_features: list[dict[str, Any]]
+    sensor_observations: list[str]
+    explanation_summary: str
+    recommended_next_action: str
+
+
 class ReadingAnalysisResponse(BaseModel):
     """Complete ML inference, health, anomaly, and risk result for one sensor window."""
 
@@ -362,8 +411,12 @@ class ReadingAnalysisResponse(BaseModel):
     assigned_engineer: str = ""
     action_notes: str = ""
     workflow_updated_at: str | None = None
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
     safety_override_triggered: bool
     confirmation_count: int
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
 
 
 class BaselineSampleInput(BaseModel):
@@ -487,12 +540,16 @@ class HistoricalRecordResponse(BaseModel):
     maintenance_recommendation: str
     safety_override_triggered: bool
     confirmation_count: int
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
     contributing_reasons: list[str]
     calibration_pending: bool
     workflow_status: Literal["NEW", "ACKNOWLEDGED", "UNDER_INSPECTION", "RESOLVED"] = "NEW"
     assigned_engineer: str = ""
     action_notes: str = ""
     workflow_updated_at: str | None = None
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
 
 
 class LatestMotorReadingResponse(BaseModel):

@@ -28,6 +28,11 @@ from dashboard.components.live_simulation import (
     normalize_analysis_payload,
     select_profile_for_motor,
 )
+from dashboard.components.explain_quality import (
+    quality_status_badge_html,
+    render_ai_fault_explanation_section,
+    render_sensor_quality_section,
+)
 from dashboard.components.sidebar import render_sidebar
 from dashboard.components.status_indicators import (
     apply_industrial_theme,
@@ -134,6 +139,7 @@ def _render_live_dashboard_content(
     analysis: dict[str, Any] | None,
     baseline_resp: dict[str, Any] | None,
     history_items: list[dict[str, Any]],
+    quality_history: dict[str, Any] | None,
     is_running: bool,
     sim_step: int,
     sim_scenario: str,
@@ -167,11 +173,13 @@ def _render_live_dashboard_content(
         if analysis
         else (baseline_resp or {}).get("verification_status", "NOT_CALIBRATED")
     )
+    q_obj = (analysis or {}).get("sensor_quality")
+    q_badge = quality_status_badge_html(q_obj.get("overall_status")) if q_obj else ""
 
     st.markdown(
         f"""
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.4rem; margin:0.4rem 0 0.75rem 0;">
-            <div>{mode_pill} {src_badge} {verification_badge_html(ver_status)}</div>
+            <div>{mode_pill} {src_badge} {verification_badge_html(ver_status)} {q_badge}</div>
             <div class="px-mono" style="font-size:0.78rem; color:{THEME_COLORS['text_muted']};">Last reading: {html.escape(ts_str[:19].replace('T', ' '))} UTC</div>
         </div>
         """,
@@ -356,11 +364,25 @@ def _render_live_dashboard_content(
     else:
         st.info("No live trend points yet. Click **START SIMULATION** to stream readings to FastAPI.")
 
-    # Row E: Small Recent Reading / Event History
-    with st.expander("Recent Readings (Last 10)", expanded=bool(history_items)):
+    # Row E: Expandable Advanced Intelligence Panels (keeps Live Monitor minimal)
+    with st.expander("A. AI Fault Explanation — Why Random Forest predicted this condition", expanded=False):
+        render_ai_fault_explanation_section(
+            (analysis or {}).get("fault_explanation"),
+            key_prefix="live_exp",
+        )
+
+    with st.expander("B. Sensor Data Quality — Signal Checks, Score & Rejection Log", expanded=False):
+        render_sensor_quality_section(
+            (analysis or {}).get("sensor_quality"),
+            quality_history=quality_history,
+            key_prefix="live_qual",
+        )
+
+    # Row F: Small Recent Reading / Event History
+    with st.expander("Recent Readings (Last 30)", expanded=bool(history_items)):
         if history_items:
             recent_rows = []
-            for item in history_items[:10]:
+            for item in history_items[:30]:
                 meta = ((item.get("diagnostic_features") or {}).get("simulation_metadata") or {})
                 f = item.get("extracted_features") or {}
                 recent_rows.append(
@@ -517,6 +539,7 @@ def main() -> None:
         latest_analysis: dict[str, Any] | None = None
         baseline_resp: dict[str, Any] | None = None
         history_items: list[dict[str, Any]] = []
+        quality_history: dict[str, Any] | None = None
 
         if running_now:
             try:
@@ -539,6 +562,7 @@ def main() -> None:
                 baseline_resp = client.get_baseline(active_mid)
                 hist_resp = client.get_motor_history(active_mid, limit=MAX_FRONTEND_TREND_POINTS, offset=0)
                 history_items = list(hist_resp.get("items") or [])
+                quality_history = client.get_motor_quality(active_mid, limit=25)
                 latest_analysis = normalize_analysis_payload(api_response, baseline_resp=baseline_resp)
             except APIClientError as exc:
                 st.session_state["live_sim_running"] = False
@@ -551,6 +575,7 @@ def main() -> None:
                 latest_resp = client.get_latest_reading(active_mid)
                 hist_resp = client.get_motor_history(active_mid, limit=MAX_FRONTEND_TREND_POINTS, offset=0)
                 history_items = list(hist_resp.get("items") or [])
+                quality_history = client.get_motor_quality(active_mid, limit=25)
                 raw_latest = latest_resp.get("latest") if latest_resp.get("has_readings") else None
                 latest_analysis = normalize_analysis_payload(raw_latest, baseline_resp=baseline_resp)
             except APIClientError as exc:
@@ -561,6 +586,7 @@ def main() -> None:
             analysis=latest_analysis,
             baseline_resp=baseline_resp,
             history_items=history_items,
+            quality_history=quality_history,
             is_running=running_now,
             sim_step=step_idx,
             sim_scenario=active_scenario,

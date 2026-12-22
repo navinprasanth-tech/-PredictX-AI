@@ -242,6 +242,26 @@ class PredictXAPIClient:
             params={"limit": int(limit)},
         )
 
+    def get_motor_quality(self, motor_id: str, *, limit: int = 50) -> dict[str, Any]:
+        """Fetch persisted sensor data quality events and summary status counts for a motor."""
+        return self._request(
+            "GET",
+            f"/motors/{quote(motor_id, safe='')}/quality",
+            params={"limit": int(limit)},
+        )
+
+    def evaluate_motor_quality(self, motor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run non-destructive data quality validation and persist event via POST /quality/evaluate."""
+        return self._request(
+            "POST",
+            f"/motors/{quote(motor_id, safe='')}/quality/evaluate",
+            json_body=payload,
+        )
+
+    def get_latest_explanation(self, motor_id: str) -> dict[str, Any]:
+        """Fetch latest persisted (or computed fallback) AI fault explanation for a motor."""
+        return self._request("GET", f"/motors/{quote(motor_id, safe='')}/explanation/latest")
+
     def get_motor_history(
         self,
         motor_id: str,

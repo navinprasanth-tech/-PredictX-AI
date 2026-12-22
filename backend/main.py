@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+import json
+import re
+from typing import Any, Literal
 
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from backend.config import Settings, get_settings
@@ -19,6 +23,7 @@ from backend.schemas import (
     BaselineStartRequest,
     BaselineVerifyRequest,
     FeatureReadingCreateRequest,
+    FaultExplanationSchema,
     FleetOverviewResponse,
     HealthReadinessResponse,
     LatestMotorReadingResponse,
@@ -29,6 +34,8 @@ from backend.schemas import (
     MotorResponse,
     MotorUpdateRequest,
     ReadingAnalysisResponse,
+    SensorQualityHistoryResponse,
+    SensorQualityReportSchema,
     SensorReadingCreateRequest,
 )
 from backend.services import (
@@ -109,6 +116,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=_error_payload("DATABASE_ERROR", str(exc)),
         )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_recorder(request: Request, exc: RequestValidationError) -> JSONResponse:
+        """Record invalid reading payloads in sensor_quality_events before returning HTTP 422."""
+        path = request.url.path
+        match = re.search(r"/motors/([^/]+)/readings(?:/features)?$", path)
+        if match:
+            motor_id = match.group(1)
+            raw_payload: Any = {}
+            try:
+                body_bytes = await request.body()
+                if body_bytes:
+                    raw_payload = json.loads(body_bytes.decode("utf-8", errors="ignore"))
+            except Exception:
+                raw_payload = {}
+            detail_msg = "; ".join(str(err.get("msg", "validation error")) for err in exc.errors())
+            try:
+                app.state.backend_service.record_rejected_request_quality(motor_id, raw_payload, detail_msg)
+            except Exception:
+                pass
+        return await request_validation_exception_handler(request, exc)
 
     router = APIRouter(prefix=cfg.api_prefix)
 
@@ -227,6 +255,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         service: PredictXBackendService = Depends(get_backend_service),
     ) -> MaintenanceEventListResponse:
         return service.list_maintenance_events(motor_id, limit=limit)
+
+    @router.get(
+        "/motors/{motor_id}/quality",
+        response_model=SensorQualityHistoryResponse,
+        tags=["Sensor Data Quality"],
+    )
+    def get_motor_quality_history(
+        motor_id: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> SensorQualityHistoryResponse:
+        return service.get_quality_history(motor_id, limit=limit)
+
+    @router.post(
+        "/motors/{motor_id}/quality/evaluate",
+        response_model=SensorQualityReportSchema,
+        tags=["Sensor Data Quality"],
+    )
+    async def evaluate_motor_quality(
+        motor_id: str,
+        request: Request,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> SensorQualityReportSchema:
+        try:
+            body_bytes = await request.body()
+            raw_payload = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+        except Exception as exc:
+            raise InvalidSensorInputError(f"Invalid JSON payload for quality evaluation: {exc}") from exc
+        if not isinstance(raw_payload, dict):
+            raise InvalidSensorInputError("Quality evaluation payload must be a JSON object")
+        return service.evaluate_and_record_quality(motor_id, raw_payload)
+
+    @router.get(
+        "/motors/{motor_id}/explanation/latest",
+        response_model=FaultExplanationSchema,
+        tags=["AI Fault Explanation"],
+    )
+    def get_latest_fault_explanation(
+        motor_id: str,
+        service: PredictXBackendService = Depends(get_backend_service),
+    ) -> FaultExplanationSchema:
+        return service.get_latest_explanation(motor_id)
 
     @router.get(
         "/motors/{motor_id}/latest",

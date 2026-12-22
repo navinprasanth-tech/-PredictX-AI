@@ -22,6 +22,7 @@ from backend.schemas import (
     BaselineStartRequest,
     BaselineVerifyRequest,
     FeatureReadingCreateRequest,
+    FaultExplanationSchema,
     FleetOverviewResponse,
     HealthReadinessResponse,
     HistoricalRecordResponse,
@@ -36,6 +37,8 @@ from backend.schemas import (
     MotorUpdateRequest,
     OverviewMotorSummary,
     ReadingAnalysisResponse,
+    SensorQualityHistoryResponse,
+    SensorQualityReportSchema,
     SensorReadingCreateRequest,
 )
 from ml.anomaly_detection import SharedIsolationForestDetector
@@ -45,6 +48,13 @@ from ml.baseline import (
     BaselineContaminationError,
     MotorBaselineManager,
 )
+from ml.data_quality import (
+    DataQualityConfig,
+    QUALITY_STATUS_INVALID,
+    SensorDataQualityMonitor,
+    SensorQualityReport,
+)
+from ml.explainability import MotorFaultExplainer
 from ml.feature_extraction.current import extract_current_diagnostic_features
 from ml.feature_extraction.motor_features import RF_FEATURE_NAMES, extract_motor_features, validate_eight_features
 from ml.feature_extraction.vibration import extract_vibration_diagnostic_features
@@ -178,8 +188,12 @@ def _check_baseline_sample_eligibility(
     safety_override_triggered: bool,
     baseline_cfg: MotorBaseline,
     sim_meta: Mapping[str, Any] | None = None,
+    quality_report: SensorQualityReport | None = None,
 ) -> tuple[bool, str | None]:
     """Unified eligibility gate ensuring only stable NORMAL readings enter baseline calibration."""
+    if quality_report is not None and quality_report.overall_status in ("INVALID", "STALE"):
+        issues_txt = ", ".join(quality_report.detected_issues) or quality_report.overall_status
+        return False, f"Data quality status is '{quality_report.overall_status}' ({issues_txt})"
     if sim_meta and sim_meta.get("scenario_label") is not None:
         scen = str(sim_meta["scenario_label"]).strip().upper()
         if scen != "NORMAL":
@@ -208,6 +222,9 @@ def _check_baseline_sample_eligibility(
         return False, f"Random Forest predicted '{predicted_class}' instead of NORMAL"
     if safety_override_triggered or final_status != "NORMAL":
         return False, f"Runtime safety/health status is '{final_status}' instead of NORMAL"
+    if quality_report is not None and not quality_report.baseline_eligible:
+        issues_txt = ", ".join(quality_report.detected_issues) or quality_report.overall_status
+        return False, f"Data quality status is '{quality_report.overall_status}' ({issues_txt})"
     return True, None
 
 
@@ -358,6 +375,8 @@ class PredictXBackendService:
             random_state=42,
         )
         self._risk_engine = RiskAssessmentEngine()
+        self._explainer = MotorFaultExplainer(self._predictor) if self._predictor is not None else None
+        self._quality_monitor = SensorDataQualityMonitor(DataQualityConfig())
         self._stored_healthy_vectors: dict[str, list[list[float]]] = {}
         self._restore_from_database()
 
@@ -446,6 +465,7 @@ class PredictXBackendService:
                         state.candidate_fault = str(last["predicted_class"])
                     else:
                         state.candidate_fault = "NORMAL"
+                    self._quality_monitor.seed_motor_history(motor_id, recent)
 
             self._refit_shared_isolation_forest()
 
@@ -1083,6 +1103,42 @@ class PredictXBackendService:
         existing_b_stats = existing_raw_b.get("baseline_statistics") or {}
         existing_ver = dict(existing_b_stats.get("verification") or {})
         entry_min = self._baseline_manager._get_entry(motor_id).min_samples
+        is_hist_replay = bool(
+            sim_meta
+            and (
+                bool(sim_meta.get("historical_replay", False))
+                or str(sim_meta.get("origin", "")).upper() == "HISTORICAL_REPLAY"
+            )
+        )
+
+        # Stage 1: Intelligent Sensor Data Quality Validation BEFORE ML interpretation
+        quality_report = self._quality_monitor.evaluate(
+            motor_id,
+            extracted,
+            timestamp_iso=ts_iso,
+            is_historical_replay=is_hist_replay,
+            baseline_stats=existing_b_stats.get("stats"),
+            record_history=True,
+        )
+        quality_event_id = f"sqe_{uuid.uuid4().hex}"
+        if not quality_report.suitable_for_inference:
+            self._reading_repo.record_quality_event(
+                {
+                    "quality_event_id": quality_event_id,
+                    "motor_id": motor_id,
+                    "reading_id": None,
+                    "timestamp": ts_iso,
+                    "source": source,
+                    "overall_status": quality_report.overall_status,
+                    "quality_score": quality_report.quality_score,
+                    "suitable_for_inference": False,
+                    "detected_issues": quality_report.detected_issues,
+                    "sensor_results": quality_report.sensor_results,
+                    "explanation": quality_report.explanation,
+                    "raw_summary": {"extracted_features": extracted},
+                }
+            )
+            raise InvalidSensorInputError(f"Sensor quality validation failed: {quality_report.explanation}")
 
         inference = predictor.predict_from_features(extracted)
         state.filtered_rpm = extracted["rpm"]
@@ -1111,6 +1167,7 @@ class PredictXBackendService:
                 safety_override_triggered=health.safety_override_triggered,
                 baseline_cfg=baseline_cfg,
                 sim_meta=sim_meta,
+                quality_report=quality_report,
             )
             vectors = self._stored_healthy_vectors.setdefault(motor_id, [])
             if eligible:
@@ -1226,6 +1283,50 @@ class PredictXBackendService:
 
         reading_id = f"rdg_{uuid.uuid4().hex}"
         prediction_id = f"prd_{uuid.uuid4().hex}"
+        explanation_id = f"exp_{uuid.uuid4().hex}"
+
+        explainer = self._explainer if self._explainer is not None else MotorFaultExplainer(predictor)
+        explanation_res = explainer.explain(
+            extracted,
+            inference=inference,
+            baseline_cfg=baseline_cfg,
+            baseline_stats=existing_b_stats.get("stats"),
+            final_status=health.final_status,
+            safety_override_triggered=health.safety_override_triggered,
+            recommended_action=risk.recommended_action,
+        )
+
+        quality_event_row = {
+            "quality_event_id": quality_event_id,
+            "motor_id": motor_id,
+            "reading_id": reading_id,
+            "timestamp": ts_iso,
+            "source": source,
+            "overall_status": quality_report.overall_status,
+            "quality_score": quality_report.quality_score,
+            "suitable_for_inference": quality_report.suitable_for_inference,
+            "detected_issues": quality_report.detected_issues,
+            "sensor_results": quality_report.sensor_results,
+            "explanation": quality_report.explanation,
+            "raw_summary": {},
+        }
+        fault_explanation_row = {
+            "explanation_id": explanation_id,
+            "reading_id": reading_id,
+            "prediction_id": prediction_id,
+            "motor_id": motor_id,
+            "timestamp": ts_iso,
+            "predicted_class": explanation_res.predicted_class,
+            "confidence": explanation_res.confidence,
+            "method": explanation_res.method,
+            "base_value": explanation_res.base_value,
+            "feature_contributions": explanation_res.feature_contributions,
+            "top_features": explanation_res.top_features,
+            "sensor_observations": explanation_res.sensor_observations,
+            "explanation_summary": explanation_res.explanation_summary,
+            "recommended_next_action": explanation_res.recommended_next_action,
+        }
+
         current_baseline_status = self._baseline_manager.get_status(motor_id)
         current_sample_count = self._baseline_manager.sample_count(motor_id)
         current_v_status, current_ver_resolved = _resolve_verification_status(
@@ -1245,6 +1346,8 @@ class PredictXBackendService:
         reliability = dict(sensor_reliability)
         reliability["baseline_status"] = current_baseline_status
         reliability["baseline_state"] = current_b_state
+        reliability["quality_status"] = quality_report.overall_status
+        reliability["quality_score"] = quality_report.quality_score
         if baseline_sample_accepted is not None:
             reliability["baseline_sample_accepted"] = baseline_sample_accepted
         if baseline_rejection_reason is not None:
@@ -1282,6 +1385,43 @@ class PredictXBackendService:
             reading=reading_row,
             prediction=prediction_row,
             baseline_update=baseline_update,
+            quality_event=quality_event_row,
+            fault_explanation=fault_explanation_row,
+        )
+
+        quality_schema = SensorQualityReportSchema(
+            quality_event_id=quality_event_id,
+            motor_id=motor_id,
+            reading_id=reading_id,
+            timestamp=ts_iso,
+            source=source,
+            overall_status=quality_report.overall_status,  # type: ignore[arg-type]
+            quality_score=quality_report.quality_score,
+            suitable_for_inference=quality_report.suitable_for_inference,
+            baseline_eligible=quality_report.baseline_eligible,
+            detected_issues=quality_report.detected_issues,
+            sensor_results=quality_report.sensor_results,
+            explanation=quality_report.explanation,
+            score_formula=quality_report.score_formula,
+        )
+        explanation_schema = FaultExplanationSchema(
+            explanation_id=explanation_id,
+            reading_id=reading_id,
+            prediction_id=prediction_id,
+            motor_id=motor_id,
+            timestamp=ts_iso,
+            predicted_class=explanation_res.predicted_class,
+            confidence=explanation_res.confidence,
+            method=explanation_res.method,
+            shap_available=explanation_res.shap_available,
+            base_value=explanation_res.base_value,
+            reconstructed_probability=explanation_res.reconstructed_probability,
+            feature_contributions=explanation_res.feature_contributions,
+            global_feature_importances=explanation_res.global_feature_importances,
+            top_features=explanation_res.top_features,
+            sensor_observations=explanation_res.sensor_observations,
+            explanation_summary=explanation_res.explanation_summary,
+            recommended_next_action=explanation_res.recommended_next_action,
         )
 
         return ReadingAnalysisResponse(
@@ -1315,15 +1455,184 @@ class PredictXBackendService:
             calibration_pending=risk.calibration_pending,
             safety_override_triggered=health.safety_override_triggered,
             confirmation_count=health.confirmation_count,
+            sensor_quality=quality_schema,
+            fault_explanation=explanation_schema,
         )
+
+    def _compute_fallback_explanation(self, motor_id: str, latest: Mapping[str, Any]) -> dict[str, Any] | None:
+        if self._predictor is None:
+            return None
+        feats = latest.get("extracted_features")
+        if not feats:
+            return None
+        baseline_cfg = self._monitor.get_baseline(motor_id)
+        raw_b = self._motor_repo.get_baseline(motor_id) or {}
+        stats = (raw_b.get("baseline_statistics") or {}).get("stats")
+        explainer = self._explainer if self._explainer is not None else MotorFaultExplainer(self._predictor)
+        res = explainer.explain(
+            feats,
+            baseline_cfg=baseline_cfg,
+            baseline_stats=stats,
+            final_status=latest.get("final_status"),
+            safety_override_triggered=bool(latest.get("safety_override_triggered", False)),
+            recommended_action=latest.get("maintenance_recommendation"),
+        )
+        out = res.to_dict()
+        out["reading_id"] = latest.get("reading_id")
+        out["prediction_id"] = latest.get("prediction_id")
+        out["motor_id"] = motor_id
+        out["timestamp"] = latest.get("timestamp")
+        return out
 
     def get_latest_reading(self, motor_id: str) -> LatestMotorReadingResponse:
         self._require_motor_row(motor_id)
         latest = self._reading_repo.get_latest_for_motor(motor_id)
+        if latest is not None and latest.get("fault_explanation") is None:
+            latest["fault_explanation"] = self._compute_fallback_explanation(motor_id, latest)
         return LatestMotorReadingResponse(
             motor_id=motor_id,
             has_readings=latest is not None,
             latest=self._record_to_history_response(latest) if latest is not None else None,
+        )
+
+    def get_latest_explanation(self, motor_id: str) -> FaultExplanationSchema:
+        """Return latest stored AI fault explanation (or compute from latest reading)."""
+        self._require_motor_row(motor_id)
+        stored = self._reading_repo.get_latest_explanation_for_motor(motor_id)
+        if stored is not None:
+            return FaultExplanationSchema(**stored)
+        latest = self._reading_repo.get_latest_for_motor(motor_id)
+        if latest is None:
+            raise BaselineOperationError(f"No readings available yet to explain for motor {motor_id!r}")
+        if self._predictor is None:
+            raise ModelNotReadyError("Pretrained Random Forest model is unavailable for fault explanation")
+        computed = self._compute_fallback_explanation(motor_id, latest)
+        assert computed is not None
+        return FaultExplanationSchema(**computed)
+
+    def evaluate_and_record_quality(
+        self,
+        motor_id: str,
+        raw_payload: Mapping[str, Any],
+    ) -> SensorQualityReportSchema:
+        """Evaluate arbitrary raw telemetry for quality checks and always record the result."""
+        with self._lock:
+            self._require_motor_row(motor_id)
+            raw_b = self._motor_repo.get_baseline(motor_id) or {}
+            stats = (raw_b.get("baseline_statistics") or {}).get("stats")
+            src = str(raw_payload.get("source") or "SIMULATED")
+            ts_raw = raw_payload.get("timestamp")
+            try:
+                ts_iso = normalize_utc_timestamp(ts_raw) if ts_raw is not None else utc_now_iso()
+            except ValueError:
+                ts_iso = str(ts_raw)
+
+            features_map = raw_payload.get("features") if isinstance(raw_payload.get("features"), Mapping) else raw_payload
+            report = self._quality_monitor.evaluate(
+                motor_id,
+                features_map,
+                timestamp_iso=ts_iso,
+                baseline_stats=stats,
+                record_history=True,
+            )
+            q_id = f"sqe_{uuid.uuid4().hex}"
+            self._reading_repo.record_quality_event(
+                {
+                    "quality_event_id": q_id,
+                    "motor_id": motor_id,
+                    "reading_id": None,
+                    "timestamp": report.timestamp,
+                    "source": src,
+                    "overall_status": report.overall_status,
+                    "quality_score": report.quality_score,
+                    "suitable_for_inference": report.suitable_for_inference,
+                    "detected_issues": report.detected_issues,
+                    "sensor_results": report.sensor_results,
+                    "explanation": report.explanation,
+                    "raw_summary": {"keys": list(features_map.keys()) if isinstance(features_map, Mapping) else []},
+                }
+            )
+            return SensorQualityReportSchema(
+                quality_event_id=q_id,
+                motor_id=motor_id,
+                reading_id=None,
+                timestamp=report.timestamp,
+                source=src,
+                overall_status=report.overall_status,  # type: ignore[arg-type]
+                quality_score=report.quality_score,
+                suitable_for_inference=report.suitable_for_inference,
+                baseline_eligible=report.baseline_eligible,
+                detected_issues=report.detected_issues,
+                sensor_results=report.sensor_results,
+                explanation=report.explanation,
+                score_formula=report.score_formula,
+            )
+
+    def record_rejected_request_quality(
+        self,
+        motor_id: str,
+        raw_payload: Any,
+        error_detail: str,
+    ) -> None:
+        """Record an HTTP-422 rejected reading payload in sensor_quality_events (never silently drop)."""
+        with self._lock:
+            if self._motor_repo.get_motor(motor_id) is None:
+                return
+            payload_map = raw_payload if isinstance(raw_payload, Mapping) else {}
+            features_map = payload_map.get("features") if isinstance(payload_map.get("features"), Mapping) else payload_map
+            ts_raw = payload_map.get("timestamp")
+            try:
+                ts_iso = normalize_utc_timestamp(ts_raw) if ts_raw is not None else utc_now_iso()
+            except Exception:
+                ts_iso = utc_now_iso()
+            src = str(payload_map.get("source") or "UNKNOWN")
+
+            # If payload contains scalar 8 features or partial features, inspect via quality monitor; otherwise log INVALID directly
+            if isinstance(features_map, Mapping) and any(k in features_map for k in RF_FEATURE_NAMES + ("temp_c",)):
+                report = self._quality_monitor.evaluate(
+                    motor_id,
+                    features_map,
+                    timestamp_iso=ts_iso,
+                    record_history=False,
+                )
+                status_val = QUALITY_STATUS_INVALID if report.overall_status == "VALID" else report.overall_status
+                issues = report.detected_issues or ["SCHEMA_VALIDATION_ERROR"]
+                sensor_res = report.sensor_results
+                score_val = min(25.0, report.quality_score) if status_val == QUALITY_STATUS_INVALID else report.quality_score
+                expl = f"{report.explanation} ({error_detail})"
+            else:
+                status_val = QUALITY_STATUS_INVALID
+                issues = ["INVALID_WINDOW_OR_SCHEMA"]
+                sensor_res = {}
+                score_val = 0.0
+                expl = f"Rejected incoming sensor payload before inference: {error_detail}"
+
+            self._reading_repo.record_quality_event(
+                {
+                    "quality_event_id": f"sqe_{uuid.uuid4().hex}",
+                    "motor_id": motor_id,
+                    "reading_id": None,
+                    "timestamp": ts_iso,
+                    "source": src,
+                    "overall_status": status_val,
+                    "quality_score": score_val,
+                    "suitable_for_inference": False,
+                    "detected_issues": issues,
+                    "sensor_results": sensor_res,
+                    "explanation": expl,
+                    "raw_summary": {"validation_error": error_detail[:400]},
+                }
+            )
+
+    def get_quality_history(self, motor_id: str, *, limit: int = 50) -> SensorQualityHistoryResponse:
+        """Return persisted sensor data quality events and status summary for ``motor_id``."""
+        self._require_motor_row(motor_id)
+        events, counts = self._reading_repo.list_quality_events(motor_id, limit=limit)
+        return SensorQualityHistoryResponse(
+            motor_id=motor_id,
+            total_events=sum(counts.values()),
+            status_counts=counts,
+            events=[SensorQualityReportSchema(**ev) for ev in events],
         )
 
     def get_motor_history(

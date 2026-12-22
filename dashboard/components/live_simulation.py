@@ -243,6 +243,8 @@ def normalize_analysis_payload(
         "confirmation_count": int(record.get("confirmation_count", 0)),
         "simulation_origin": sim_meta.get("origin"),
         "scenario_label": sim_meta.get("scenario_label"),
+        "sensor_quality": record.get("sensor_quality"),
+        "fault_explanation": record.get("fault_explanation"),
     }
 
 

@@ -247,6 +247,8 @@ class ReadingPredictionRepository:
         reading: dict[str, Any],
         prediction: dict[str, Any],
         baseline_update: dict[str, Any] | None = None,
+        quality_event: dict[str, Any] | None = None,
+        fault_explanation: dict[str, Any] | None = None,
     ) -> None:
         with self._db.transaction() as conn:
             conn.execute(
@@ -317,6 +319,57 @@ class ReadingPredictionRepository:
                         baseline_update["updated_at"],
                     ),
                 )
+            if quality_event is not None:
+                conn.execute(
+                    """
+                    INSERT INTO sensor_quality_events (
+                        quality_event_id, motor_id, reading_id, timestamp, source,
+                        overall_status, quality_score, suitable_for_inference,
+                        detected_issues, sensor_results, explanation, raw_summary
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        quality_event["quality_event_id"],
+                        quality_event["motor_id"],
+                        quality_event.get("reading_id"),
+                        quality_event["timestamp"],
+                        quality_event.get("source", "SIMULATED"),
+                        quality_event["overall_status"],
+                        float(quality_event["quality_score"]),
+                        1 if quality_event["suitable_for_inference"] else 0,
+                        json_dumps_strict(quality_event.get("detected_issues", [])),
+                        json_dumps_strict(quality_event.get("sensor_results", {})),
+                        quality_event["explanation"],
+                        json_dumps_strict(quality_event.get("raw_summary", {})),
+                    ),
+                )
+            if fault_explanation is not None:
+                conn.execute(
+                    """
+                    INSERT INTO fault_explanations (
+                        explanation_id, reading_id, prediction_id, motor_id, timestamp,
+                        predicted_class, confidence, method, base_value,
+                        feature_contributions, top_features, sensor_observations,
+                        explanation_summary, recommended_next_action
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        fault_explanation["explanation_id"],
+                        fault_explanation["reading_id"],
+                        fault_explanation["prediction_id"],
+                        fault_explanation["motor_id"],
+                        fault_explanation["timestamp"],
+                        fault_explanation["predicted_class"],
+                        float(fault_explanation["confidence"]),
+                        fault_explanation["method"],
+                        float(fault_explanation["base_value"]),
+                        json_dumps_strict(fault_explanation["feature_contributions"]),
+                        json_dumps_strict(fault_explanation["top_features"]),
+                        json_dumps_strict(fault_explanation["sensor_observations"]),
+                        fault_explanation["explanation_summary"],
+                        fault_explanation["recommended_next_action"],
+                    ),
+                )
 
     def get_latest_for_motor(self, motor_id: str) -> dict[str, Any] | None:
         with self._db.read_connection() as conn:
@@ -332,10 +385,27 @@ class ReadingPredictionRepository:
                        COALESCE(aw.workflow_status, 'NEW') AS workflow_status,
                        COALESCE(aw.assigned_engineer, '') AS assigned_engineer,
                        COALESCE(aw.action_notes, '') AS action_notes,
-                       aw.updated_at AS workflow_updated_at
+                       aw.updated_at AS workflow_updated_at,
+                       sqe.quality_event_id AS sqe_id,
+                       sqe.overall_status AS sqe_status,
+                       sqe.quality_score AS sqe_score,
+                       sqe.suitable_for_inference AS sqe_suitable,
+                       sqe.detected_issues AS sqe_issues,
+                       sqe.sensor_results AS sqe_sensor_results,
+                       sqe.explanation AS sqe_explanation,
+                       fe.explanation_id AS fe_id,
+                       fe.method AS fe_method,
+                       fe.base_value AS fe_base_value,
+                       fe.feature_contributions AS fe_contributions,
+                       fe.top_features AS fe_top_features,
+                       fe.sensor_observations AS fe_observations,
+                       fe.explanation_summary AS fe_summary,
+                       fe.recommended_next_action AS fe_next_action
                 FROM readings r
                 INNER JOIN predictions p ON p.reading_id = r.reading_id
                 LEFT JOIN alert_workflows aw ON aw.reading_id = r.reading_id
+                LEFT JOIN sensor_quality_events sqe ON sqe.reading_id = r.reading_id
+                LEFT JOIN fault_explanations fe ON fe.reading_id = r.reading_id
                 WHERE r.motor_id = ?
                 ORDER BY r.timestamp DESC, r.rowid DESC
                 LIMIT 1
@@ -418,10 +488,27 @@ class ReadingPredictionRepository:
                        COALESCE(aw.workflow_status, 'NEW') AS workflow_status,
                        COALESCE(aw.assigned_engineer, '') AS assigned_engineer,
                        COALESCE(aw.action_notes, '') AS action_notes,
-                       aw.updated_at AS workflow_updated_at
+                       aw.updated_at AS workflow_updated_at,
+                       sqe.quality_event_id AS sqe_id,
+                       sqe.overall_status AS sqe_status,
+                       sqe.quality_score AS sqe_score,
+                       sqe.suitable_for_inference AS sqe_suitable,
+                       sqe.detected_issues AS sqe_issues,
+                       sqe.sensor_results AS sqe_sensor_results,
+                       sqe.explanation AS sqe_explanation,
+                       fe.explanation_id AS fe_id,
+                       fe.method AS fe_method,
+                       fe.base_value AS fe_base_value,
+                       fe.feature_contributions AS fe_contributions,
+                       fe.top_features AS fe_top_features,
+                       fe.sensor_observations AS fe_observations,
+                       fe.explanation_summary AS fe_summary,
+                       fe.recommended_next_action AS fe_next_action
                 FROM readings r
                 INNER JOIN predictions p ON p.reading_id = r.reading_id
                 LEFT JOIN alert_workflows aw ON aw.reading_id = r.reading_id
+                LEFT JOIN sensor_quality_events sqe ON sqe.reading_id = r.reading_id
+                LEFT JOIN fault_explanations fe ON fe.reading_id = r.reading_id
                 WHERE {where_sql}
                 ORDER BY r.timestamp DESC, r.rowid DESC
                 LIMIT ? OFFSET ?
@@ -641,8 +728,157 @@ class ReadingPredictionRepository:
             for r in rows
         ]
 
+    def record_quality_event(self, event: dict[str, Any]) -> None:
+        """Persist a sensor quality validation event (including rejected/invalid payloads)."""
+        with self._db.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO sensor_quality_events (
+                    quality_event_id, motor_id, reading_id, timestamp, source,
+                    overall_status, quality_score, suitable_for_inference,
+                    detected_issues, sensor_results, explanation, raw_summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event["quality_event_id"],
+                    event["motor_id"],
+                    event.get("reading_id"),
+                    event["timestamp"],
+                    event.get("source", "UNKNOWN"),
+                    event["overall_status"],
+                    float(event["quality_score"]),
+                    1 if event["suitable_for_inference"] else 0,
+                    json_dumps_strict(event.get("detected_issues", [])),
+                    json_dumps_strict(event.get("sensor_results", {})),
+                    event["explanation"],
+                    json_dumps_strict(event.get("raw_summary", {})),
+                ),
+            )
+
+    def list_quality_events(
+        self,
+        motor_id: str,
+        *,
+        limit: int = 50,
+    ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """List recent sensor quality events and summary status counts for one motor."""
+        with self._db.read_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT quality_event_id, motor_id, reading_id, timestamp, source,
+                       overall_status, quality_score, suitable_for_inference,
+                       detected_issues, sensor_results, explanation, raw_summary
+                FROM sensor_quality_events
+                WHERE motor_id = ?
+                ORDER BY timestamp DESC, rowid DESC
+                LIMIT ?
+                """,
+                (motor_id, int(limit)),
+            ).fetchall()
+            count_rows = conn.execute(
+                """
+                SELECT overall_status, COUNT(*) AS cnt
+                FROM sensor_quality_events
+                WHERE motor_id = ?
+                GROUP BY overall_status
+                """,
+                (motor_id,),
+            ).fetchall()
+
+        counts = {"VALID": 0, "WARNING": 0, "INVALID": 0, "STALE": 0}
+        for cr in count_rows:
+            counts[str(cr["overall_status"])] = int(cr["cnt"])
+
+        events = [
+            {
+                "quality_event_id": r["quality_event_id"],
+                "motor_id": r["motor_id"],
+                "reading_id": r["reading_id"],
+                "timestamp": r["timestamp"],
+                "source": r["source"],
+                "overall_status": r["overall_status"],
+                "quality_score": float(r["quality_score"]),
+                "suitable_for_inference": bool(r["suitable_for_inference"]),
+                "detected_issues": _decode_json(r["detected_issues"]),
+                "sensor_results": _decode_json(r["sensor_results"]),
+                "explanation": r["explanation"],
+                "raw_summary": _decode_json(r["raw_summary"]),
+            }
+            for r in rows
+        ]
+        return events, counts
+
+    def get_latest_explanation_for_motor(self, motor_id: str) -> dict[str, Any] | None:
+        """Fetch latest stored fault explanation for ``motor_id``, if any."""
+        with self._db.read_connection() as conn:
+            row = conn.execute(
+                """
+                SELECT explanation_id, reading_id, prediction_id, motor_id, timestamp,
+                       predicted_class, confidence, method, base_value,
+                       feature_contributions, top_features, sensor_observations,
+                       explanation_summary, recommended_next_action
+                FROM fault_explanations
+                WHERE motor_id = ?
+                ORDER BY timestamp DESC, rowid DESC
+                LIMIT 1
+                """,
+                (motor_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "explanation_id": row["explanation_id"],
+            "reading_id": row["reading_id"],
+            "prediction_id": row["prediction_id"],
+            "motor_id": row["motor_id"],
+            "timestamp": row["timestamp"],
+            "predicted_class": row["predicted_class"],
+            "confidence": float(row["confidence"]),
+            "method": row["method"],
+            "base_value": float(row["base_value"]),
+            "feature_contributions": _decode_json(row["feature_contributions"]),
+            "top_features": _decode_json(row["top_features"]),
+            "sensor_observations": _decode_json(row["sensor_observations"]),
+            "explanation_summary": row["explanation_summary"],
+            "recommended_next_action": row["recommended_next_action"],
+        }
+
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
+        sensor_quality = None
+        if "sqe_id" in keys and row["sqe_id"] is not None:
+            sensor_quality = {
+                "quality_event_id": row["sqe_id"],
+                "motor_id": row["motor_id"],
+                "reading_id": row["reading_id"],
+                "timestamp": row["timestamp"],
+                "source": row["source"],
+                "overall_status": row["sqe_status"],
+                "quality_score": float(row["sqe_score"]),
+                "suitable_for_inference": bool(row["sqe_suitable"]),
+                "detected_issues": _decode_json(row["sqe_issues"]),
+                "sensor_results": _decode_json(row["sqe_sensor_results"]),
+                "explanation": row["sqe_explanation"],
+            }
+        fault_explanation = None
+        if "fe_id" in keys and row["fe_id"] is not None:
+            fault_explanation = {
+                "explanation_id": row["fe_id"],
+                "reading_id": row["reading_id"],
+                "prediction_id": row["prediction_id"],
+                "motor_id": row["motor_id"],
+                "timestamp": row["timestamp"],
+                "predicted_class": row["predicted_class"],
+                "confidence": float(row["confidence"]),
+                "method": row["fe_method"],
+                "base_value": float(row["fe_base_value"]),
+                "feature_contributions": _decode_json(row["fe_contributions"]),
+                "top_features": _decode_json(row["fe_top_features"]),
+                "sensor_observations": _decode_json(row["fe_observations"]),
+                "explanation_summary": row["fe_summary"],
+                "recommended_next_action": row["fe_next_action"],
+            }
         return {
             "reading_id": row["reading_id"],
             "motor_id": row["motor_id"],
@@ -669,8 +905,10 @@ class ReadingPredictionRepository:
             "confirmation_count": int(row["confirmation_count"]),
             "contributing_reasons": _decode_json(row["contributing_reasons"]),
             "calibration_pending": bool(row["calibration_pending"]),
-            "workflow_status": row["workflow_status"] if "workflow_status" in row.keys() else "NEW",
-            "assigned_engineer": row["assigned_engineer"] if "assigned_engineer" in row.keys() else "",
-            "action_notes": row["action_notes"] if "action_notes" in row.keys() else "",
-            "workflow_updated_at": row["workflow_updated_at"] if "workflow_updated_at" in row.keys() else None,
+            "workflow_status": row["workflow_status"] if "workflow_status" in keys else "NEW",
+            "assigned_engineer": row["assigned_engineer"] if "assigned_engineer" in keys else "",
+            "action_notes": row["action_notes"] if "action_notes" in keys else "",
+            "workflow_updated_at": row["workflow_updated_at"] if "workflow_updated_at" in keys else None,
+            "sensor_quality": sensor_quality,
+            "fault_explanation": fault_explanation,
         }
