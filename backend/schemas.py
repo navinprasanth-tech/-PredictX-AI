@@ -165,6 +165,14 @@ VerificationStatus = Literal[
     "PROVISIONAL_BASELINE",
     "VERIFIED_HEALTHY_BASELINE",
     "BASELINE_NEEDS_REVIEW",
+    "CALIBRATION_FAILED",
+]
+
+BaselineState = Literal[
+    "NOT_CALIBRATED",
+    "CALIBRATING",
+    "BASELINE_READY",
+    "CALIBRATION_FAILED",
 ]
 
 
@@ -178,8 +186,12 @@ class MotorResponse(BaseModel):
     is_active: bool
     configuration: MotorConfigurationSchema
     calibration_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState = "NOT_CALIBRATED"
     verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
+    calibration_active: bool = False
+    rejected_sample_count: int = 0
+    last_rejection_reason: str | None = None
     baseline_updated_at: str | None = None
 
 
@@ -296,6 +308,10 @@ class FeatureReadingCreateRequest(BaseModel):
         default=None,
         description="Optional simulation metadata retained for display/audit only; NEVER passed to ML models.",
     )
+    confirm_healthy_baseline: bool = Field(
+        default=False,
+        description="Optional explicit healthy confirmation flag when calibrating this motor.",
+    )
 
     @field_validator("vib_rms", "vib_mean", "vib_std", "current_rms", "current_mean", "current_std", "rpm")
     @classmethod
@@ -328,6 +344,12 @@ class ReadingAnalysisResponse(BaseModel):
     anomaly_status: str
     anomaly_score: float | None = None
     baseline_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState | None = None
+    verification_status: VerificationStatus | None = None
+    baseline_sample_count: int | None = None
+    baseline_min_samples: int | None = None
+    baseline_sample_accepted: bool | None = None
+    baseline_rejection_reason: str | None = None
     health_index: float
     maintenance_score: int
     maintenance_advice: str
@@ -429,9 +451,13 @@ class BaselineResponse(BaseModel):
 
     motor_id: str
     calibration_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState = "NOT_CALIBRATED"
     verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
     min_samples: int
+    calibration_active: bool = False
+    rejected_sample_count: int = 0
+    last_rejection_reason: str | None = None
     updated_at: str | None = None
     verification_details: dict[str, Any] = Field(default_factory=dict)
     baseline_statistics: dict[str, Any]
@@ -494,8 +520,12 @@ class OverviewMotorSummary(BaseModel):
     name: str
     is_active: bool
     calibration_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState = "NOT_CALIBRATED"
     verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
+    calibration_active: bool = False
+    rejected_sample_count: int = 0
+    last_rejection_reason: str | None = None
     latest_reading_id: str | None = None
     latest_timestamp: str | None = None
     latest_source: Literal["SIMULATED", "HARDWARE"] | None = None

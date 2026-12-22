@@ -18,6 +18,7 @@ from dashboard.components.live_simulation import format_live_condition_label, no
 from dashboard.components.sidebar import render_sidebar
 from dashboard.components.status_indicators import (
     apply_industrial_theme,
+    format_baseline_status_panel,
     render_backend_error,
     render_empty_state,
     render_metric_card,
@@ -200,6 +201,11 @@ def main() -> None:
     with r2c4:
         temp_c = st.number_input("8. temp_C (°C)", min_value=-55.0, max_value=125.0, step=0.5, format="%.1f", key="mt_temp_c")
 
+    confirm_bl = st.checkbox(
+        "Eligible healthy sample: include in baseline calibration (if calibrating)",
+        value=False,
+        key="mt_confirm_cal_chk",
+    )
     analyse_clicked = st.button("Analyse Motor", type="primary", width="stretch", key="manual_analyse_btn")
 
     if analyse_clicked:
@@ -216,6 +222,7 @@ def main() -> None:
                 "rpm": float(rpm_val),
                 "temp_c": float(temp_c),
                 "source": "SIMULATED",
+                "confirm_healthy_baseline": bool(confirm_bl),
                 "simulation_metadata": {
                     "origin": "MANUAL_TEST",
                     "preset_name": preset_name,
@@ -285,6 +292,20 @@ def main() -> None:
 
         rec_fn = st.error if rc == "HIGH" else (st.warning if rc == "MEDIUM" else st.success)
         rec_fn(f"**Maintenance Recommendation:** {analysis['recommended_action']}")
+
+        bl_panel = format_baseline_status_panel(b_resp, anomaly_status=a_st)
+        b1, b2, b3, b4 = st.columns(4)
+        with b1:
+            render_metric_card("Calibration", bl_panel["calibration_text"], "Eligible samples", tone=bl_panel["baseline_tone"])
+        with b2:
+            render_metric_card("Baseline", bl_panel["baseline_label"], "Statistical reference", tone=bl_panel["baseline_tone"])
+        with b3:
+            render_metric_card("Health Verification", bl_panel["health_verification"], "Engineer approval", tone=bl_panel["verification_tone"])
+        with b4:
+            render_metric_card("Anomaly Detection", bl_panel["anomaly_readiness"], "Isolation Forest readiness", tone=bl_panel["anomaly_tone"])
+
+        if analysis.get("baseline_rejection_reason"):
+            st.warning(f"**Baseline Sample Rejected:** {analysis['baseline_rejection_reason']}")
 
         probs = analysis.get("class_probabilities") or {}
         if probs:

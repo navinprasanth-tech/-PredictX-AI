@@ -31,6 +31,7 @@ from dashboard.components.live_simulation import (
 from dashboard.components.sidebar import render_sidebar
 from dashboard.components.status_indicators import (
     apply_industrial_theme,
+    format_baseline_status_panel,
     render_backend_error,
     render_empty_state,
     render_metric_card,
@@ -61,6 +62,8 @@ def _init_live_state() -> None:
         "live_sim_last_result": None,
         "live_sim_last_error": None,
         "live_sim_chart_mode": "Health & Risk",
+        "live_sim_collect_baseline": False,
+        "live_collect_cal_for_motor": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -81,6 +84,7 @@ def _on_start_simulation() -> None:
     else:
         st.session_state["live_sim_seed"] = (int(datetime.now(timezone.utc).timestamp()) % 100000) + 1
     st.session_state["live_sim_last_error"] = None
+    st.session_state["live_sim_collect_baseline"] = bool(st.session_state.get("live_collect_cal_chk", False))
     st.session_state["live_sim_running"] = True
 
 
@@ -279,12 +283,12 @@ def _render_live_dashboard_content(
                 req = int((baseline_resp or {}).get("min_samples", 20))
                 render_metric_card(
                     "Anomaly Detection",
-                    "CALIBRATING",
-                    f"Healthy baseline: {collected}/{req} samples",
+                    "WAITING FOR BASELINE",
+                    f"Calibration {collected}/{req} · Status: CALIBRATING",
                     tone="medium",
                 )
             else:
-                score_txt = f"IF score: {float(anom_score):.3f}" if anom_score is not None else "Baseline scored"
+                score_txt = f"IF score: {float(anom_score):.3f}" if anom_score is not None else "BASELINE AVAILABLE"
                 render_metric_card(
                     "Anomaly Detection",
                     anom_st,
@@ -306,13 +310,33 @@ def _render_live_dashboard_content(
                 tone="high" if final_st in ("OVERCURRENT", "OVERHEAT", "UNBALANCE", "LOW_HEALTH") else "low",
             )
 
-        # Honest baseline notice when calibrating or simulated
-        if analysis["baseline_status"] == "CALIBRATING":
-            st.caption(
-                "Baseline status: **CALIBRATING** — anomaly detection cannot score deviations until this motor has a calibrated healthy baseline (simulated data alone does not verify physical inspection)."
-            )
-
         st.markdown(f"**Recommended Action:** {analysis['recommended_action']}")
+
+    # Separated Baseline Calibration, Health Verification & Anomaly Readiness Panel
+    bl_panel = format_baseline_status_panel(
+        baseline_resp,
+        anomaly_status=(analysis.get("anomaly_status") if analysis else None),
+    )
+    b1, b2, b3, b4 = st.columns(4)
+    with b1:
+        render_metric_card("Calibration", bl_panel["calibration_text"], "Eligible healthy samples", tone=bl_panel["baseline_tone"])
+    with b2:
+        render_metric_card("Baseline", bl_panel["baseline_label"], "Statistical reference state", tone=bl_panel["baseline_tone"])
+    with b3:
+        render_metric_card("Health Verification", bl_panel["health_verification"], "Engineer inspection approval", tone=bl_panel["verification_tone"])
+    with b4:
+        render_metric_card("Anomaly Detection Readiness", bl_panel["anomaly_readiness"], "Shared Isolation Forest", tone=bl_panel["anomaly_tone"])
+
+    rej_reason = (analysis or {}).get("baseline_rejection_reason") or bl_panel.get("last_rejection_reason")
+    if rej_reason:
+        st.warning(
+            f"**Baseline Sample Rejected:** {rej_reason} "
+            f"(Total rejected: {bl_panel['rejected_sample_count']}). Telemetry and fault status were recorded without contaminating the healthy baseline."
+        )
+    elif bl_panel["baseline_label"] == "READY" and bl_panel["health_verification"] == "PENDING":
+        st.caption(
+            "Baseline statistics are **READY** for anomaly detection, while **Health verification** remains **PENDING** — synthetic or uninspected calibration never proves physical health."
+        )
 
     # Row D: One Clear Live Trend Chart Area (max 40 recent points)
     st.markdown("#### Live Trend")
@@ -434,6 +458,10 @@ def main() -> None:
     selected_motor_meta = motor_by_id[selected_motor_id]
     motor_active = bool(selected_motor_meta.get("is_active", True))
     model_ready = bool((health.payload or {}).get("model_ready", True)) if health else False
+    motor_needs_cal = str(selected_motor_meta.get("calibration_status", "CALIBRATING")) != "READY"
+    if st.session_state.get("live_collect_cal_for_motor") != selected_motor_id:
+        st.session_state["live_collect_cal_for_motor"] = selected_motor_id
+        st.session_state["live_collect_cal_chk"] = motor_needs_cal
 
     with c_start:
         st.markdown("<div style='height:1.68rem;'></div>", unsafe_allow_html=True)
@@ -454,6 +482,13 @@ def main() -> None:
             disabled=not is_running,
             on_click=_on_stop_simulation,
             key="live_stop_sim_btn",
+        )
+
+    if motor_needs_cal:
+        st.checkbox(
+            "Collect eligible NORMAL samples into baseline calibration (requires engineer verification before VERIFIED_HEALTHY)",
+            key="live_collect_cal_chk",
+            disabled=is_running,
         )
 
     if not motor_active:
@@ -485,6 +520,7 @@ def main() -> None:
 
         if running_now:
             try:
+                collect_bl = bool(st.session_state.get("live_sim_collect_baseline", False))
                 _, api_response = execute_live_simulation_tick(
                     client,
                     motor_id=active_mid,
@@ -492,7 +528,10 @@ def main() -> None:
                     step_index=step_idx,
                     seed=seed,
                     profile=select_profile_for_motor(active_mid),
+                    confirm_healthy_baseline=collect_bl,
                 )
+                if api_response.get("baseline_status") == "READY":
+                    st.session_state["live_sim_collect_baseline"] = False
                 st.session_state["live_sim_step"] = step_idx + 1
                 st.session_state["live_sim_last_result"] = api_response
                 st.session_state["live_sim_last_error"] = None

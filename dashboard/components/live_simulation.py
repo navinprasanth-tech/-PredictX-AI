@@ -113,6 +113,7 @@ def build_live_reading_payload(
     *,
     scenario_mode: str,
     step_index: int,
+    confirm_healthy_baseline: bool = False,
 ) -> dict[str, Any]:
     """Convert one ``SimulatedWindowRecord`` into a FastAPI ``POST /readings`` request body."""
     return {
@@ -123,6 +124,7 @@ def build_live_reading_payload(
         "timestamp": record.timestamp,
         "source": "SIMULATED",
         "apply_rpm_ema": True,
+        "confirm_healthy_baseline": bool(confirm_healthy_baseline),
         "simulation_metadata": {
             "origin": "LIVE_SIMULATION",
             "historical_replay": False,
@@ -141,6 +143,7 @@ def execute_live_simulation_tick(
     step_index: int,
     seed: int = 42,
     profile: MotorOperatingProfile | None = None,
+    confirm_healthy_baseline: bool = False,
 ) -> tuple[SimulatedWindowRecord, dict[str, Any]]:
     """Generate exactly one sensor window and submit it to FastAPI ``POST /motors/{id}/readings``."""
     record = generate_live_window_for_step(
@@ -154,6 +157,7 @@ def execute_live_simulation_tick(
         record,
         scenario_mode=scenario_mode,
         step_index=step_index,
+        confirm_healthy_baseline=confirm_healthy_baseline,
     )
     response = client.submit_sensor_reading(motor_id, payload)
     return record, response
@@ -184,10 +188,17 @@ def normalize_analysis_payload(
         or "CALIBRATING"
     )
     verification_status = str(
-        (baseline_resp or {}).get("verification_status")
+        record.get("verification_status")
+        or (baseline_resp or {}).get("verification_status")
         or ("NOT_CALIBRATED" if baseline_status == "CALIBRATING" else "PENDING_HEALTH_VERIFICATION")
     )
+    baseline_state = str(
+        record.get("baseline_state")
+        or (baseline_resp or {}).get("baseline_state")
+        or ("BASELINE_READY" if baseline_status == "READY" else "NOT_CALIBRATED")
+    )
     sim_meta = ((record.get("diagnostic_features") or {}).get("simulation_metadata") or {})
+    sensor_rel = dict(record.get("sensor_reliability") or {})
     return {
         "reading_id": record.get("reading_id"),
         "motor_id": record.get("motor_id"),
@@ -201,7 +212,28 @@ def normalize_analysis_payload(
         "anomaly_status": str(record.get("anomaly_status") or "CALIBRATING"),
         "anomaly_score": record.get("anomaly_score"),
         "baseline_status": baseline_status,
+        "baseline_state": baseline_state,
         "verification_status": verification_status,
+        "baseline_sample_count": (
+            record.get("baseline_sample_count")
+            if record.get("baseline_sample_count") is not None
+            else (baseline_resp or {}).get("sample_count")
+        ),
+        "baseline_min_samples": (
+            record.get("baseline_min_samples")
+            if record.get("baseline_min_samples") is not None
+            else (baseline_resp or {}).get("min_samples")
+        ),
+        "baseline_sample_accepted": (
+            record.get("baseline_sample_accepted")
+            if "baseline_sample_accepted" in record
+            else sensor_rel.get("baseline_sample_accepted")
+        ),
+        "baseline_rejection_reason": (
+            record.get("baseline_rejection_reason")
+            if "baseline_rejection_reason" in record
+            else sensor_rel.get("baseline_rejection_reason")
+        ),
         "health_index": float(record.get("health_index", 0.0)),
         "maintenance_score": int(record.get("maintenance_score", 0)),
         "risk_score": float(record.get("risk_score", 0.0)),
