@@ -15,6 +15,10 @@ import streamlit as st
 
 from dashboard.api_client import APIClientError
 from dashboard.components.alerts import render_maintenance_action_card
+from dashboard.components.explain_quality import (
+    render_ai_fault_explanation_section,
+    render_sensor_quality_section,
+)
 from dashboard.components.charts import (
     build_class_probabilities_chart,
     build_current_chart,
@@ -258,6 +262,20 @@ def main() -> None:
         rec_fn(f"**Recommended Action:** {latest.get('maintenance_recommendation', 'Continue routine monitoring.')}")
 
         render_abnormality_explanation(latest, baseline_resp=baseline_resp, motor_cfg=cfg)
+
+        with st.expander("A. AI Fault Explanation (RF Tree-Path Contributions)", expanded=True):
+            render_ai_fault_explanation_section(latest.get("fault_explanation"), key_prefix="exp_page")
+
+        with st.expander("B. Sensor Data Quality Check", expanded=False):
+            try:
+                q_hist = client.get_motor_quality(selected_id, limit=25)
+            except APIClientError:
+                q_hist = None
+            render_sensor_quality_section(
+                latest.get("sensor_quality"),
+                quality_history=q_hist,
+                key_prefix="exp_qual",
+            )
 
         if view_mode == VIEW_MODE_TECHNICAL:
             st.markdown("#### Technical View Details")

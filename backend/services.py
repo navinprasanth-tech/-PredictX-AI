@@ -22,6 +22,7 @@ from backend.schemas import (
     BaselineStartRequest,
     BaselineVerifyRequest,
     FeatureReadingCreateRequest,
+    FaultExplanationSchema,
     FleetOverviewResponse,
     HealthReadinessResponse,
     HistoricalRecordResponse,
@@ -36,6 +37,8 @@ from backend.schemas import (
     MotorUpdateRequest,
     OverviewMotorSummary,
     ReadingAnalysisResponse,
+    SensorQualityHistoryResponse,
+    SensorQualityReportSchema,
     SensorReadingCreateRequest,
 )
 from ml.anomaly_detection import SharedIsolationForestDetector
@@ -45,6 +48,13 @@ from ml.baseline import (
     BaselineContaminationError,
     MotorBaselineManager,
 )
+from ml.data_quality import (
+    DataQualityConfig,
+    QUALITY_STATUS_INVALID,
+    SensorDataQualityMonitor,
+    SensorQualityReport,
+)
+from ml.explainability import MotorFaultExplainer
 from ml.feature_extraction.current import extract_current_diagnostic_features
 from ml.feature_extraction.motor_features import RF_FEATURE_NAMES, extract_motor_features, validate_eight_features
 from ml.feature_extraction.vibration import extract_vibration_diagnostic_features
@@ -149,6 +159,75 @@ def _is_explicitly_verified_healthy(ver: Mapping[str, Any]) -> bool:
     return bool(ver.get("healthy_condition_confirmed", ver.get("decision") == "APPROVE"))
 
 
+CALIBRATION_MAX_CONSECUTIVE_REJECTIONS = 5
+
+
+def _resolve_baseline_state(
+    *,
+    verification_status: str,
+    calibration_status: str,
+    sample_count: int,
+    min_samples: int,
+    calibration_active: bool,
+) -> str:
+    """Resolve explicit calibration readiness state independent of physical verification."""
+    if verification_status == "CALIBRATION_FAILED":
+        return "CALIBRATION_FAILED"
+    if sample_count >= min_samples and calibration_status == BASELINE_STATUS_READY:
+        return "BASELINE_READY"
+    if calibration_active or sample_count > 0:
+        return "CALIBRATING"
+    return "NOT_CALIBRATED"
+
+
+def _check_baseline_sample_eligibility(
+    *,
+    extracted: Mapping[str, float],
+    predicted_class: str,
+    final_status: str,
+    safety_override_triggered: bool,
+    baseline_cfg: MotorBaseline,
+    sim_meta: Mapping[str, Any] | None = None,
+    quality_report: SensorQualityReport | None = None,
+) -> tuple[bool, str | None]:
+    """Unified eligibility gate ensuring only stable NORMAL readings enter baseline calibration."""
+    if quality_report is not None and quality_report.overall_status in ("INVALID", "STALE"):
+        issues_txt = ", ".join(quality_report.detected_issues) or quality_report.overall_status
+        return False, f"Data quality status is '{quality_report.overall_status}' ({issues_txt})"
+    if sim_meta and sim_meta.get("scenario_label") is not None:
+        scen = str(sim_meta["scenario_label"]).strip().upper()
+        if scen != "NORMAL":
+            return False, f"Simulation scenario '{scen}' is not NORMAL"
+    if float(extracted["rpm"]) < RPM_MIN_VALID:
+        return (
+            False,
+            f"RPM {float(extracted['rpm']):.1f} is below minimum running speed ({RPM_MIN_VALID:.0f} RPM / motor stopped)",
+        )
+    if float(extracted["temp_C"]) >= baseline_cfg.temperature_threshold_c:
+        return (
+            False,
+            f"Temperature {float(extracted['temp_C']):.1f} C meets or exceeds threshold ({baseline_cfg.temperature_threshold_c:.1f} C)",
+        )
+    if float(extracted["current_rms"]) >= baseline_cfg.current_rms_threshold:
+        return (
+            False,
+            f"Current RMS {float(extracted['current_rms']):.3f} A meets or exceeds threshold ({baseline_cfg.current_rms_threshold:.3f} A)",
+        )
+    if float(extracted["vib_std"]) >= baseline_cfg.vib_std_threshold:
+        return (
+            False,
+            f"Vibration std {float(extracted['vib_std']):.3f} m/s^2 meets or exceeds threshold ({baseline_cfg.vib_std_threshold:.3f} m/s^2)",
+        )
+    if predicted_class != "NORMAL":
+        return False, f"Random Forest predicted '{predicted_class}' instead of NORMAL"
+    if safety_override_triggered or final_status != "NORMAL":
+        return False, f"Runtime safety/health status is '{final_status}' instead of NORMAL"
+    if quality_report is not None and not quality_report.baseline_eligible:
+        issues_txt = ", ".join(quality_report.detected_issues) or quality_report.overall_status
+        return False, f"Data quality status is '{quality_report.overall_status}' ({issues_txt})"
+    return True, None
+
+
 def _post_calibration_verification_payload(
     *,
     configuration: Mapping[str, Any],
@@ -158,6 +237,7 @@ def _post_calibration_verification_payload(
     calibration_status: str,
     require_inspection_approval_override: bool = False,
     inspection_notes: str = "",
+    calibration_active: bool | None = None,
 ) -> dict[str, Any]:
     """Compute post-calibration verification payload without ever auto-verifying healthy condition."""
     has_passport = _has_explicit_passport(configuration)
@@ -170,8 +250,13 @@ def _post_calibration_verification_payload(
         or onboarding_mode != "NEW_MOTOR"
         or not bool(passport.get("inspection_approved", False))
     )
+    active_flag = (
+        bool(calibration_active)
+        if calibration_active is not None
+        else (sample_count < min_samples or calibration_status != BASELINE_STATUS_READY)
+    )
 
-    if sample_count <= 0:
+    if sample_count <= 0 and not active_flag:
         next_v_status = "NOT_CALIBRATED"
     elif sample_count < min_samples or calibration_status != BASELINE_STATUS_READY:
         next_v_status = "COLLECTING_SAMPLES"
@@ -179,6 +264,9 @@ def _post_calibration_verification_payload(
         next_v_status = "PENDING_HEALTH_VERIFICATION"
     else:
         next_v_status = "CALIBRATION_READY"
+
+    if sample_count >= min_samples and calibration_status == BASELINE_STATUS_READY:
+        active_flag = False
 
     return {
         "status": next_v_status,
@@ -189,6 +277,10 @@ def _post_calibration_verification_payload(
         "decision": None,
         "verified_by": None,
         "verified_at": None,
+        "calibration_active": active_flag,
+        "rejected_sample_count": int(existing_ver.get("rejected_sample_count", 0)),
+        "consecutive_rejections": int(existing_ver.get("consecutive_rejections", 0)),
+        "last_rejection_reason": existing_ver.get("last_rejection_reason"),
     }
 
 
@@ -213,12 +305,18 @@ def _resolve_verification_status(
     )
     ver["require_inspection_approval"] = require_approval
     ver.setdefault("onboarding_mode", onboarding_mode)
+    ver.setdefault("calibration_active", False)
+    ver.setdefault("rejected_sample_count", 0)
+    ver.setdefault("consecutive_rejections", 0)
+    ver.setdefault("last_rejection_reason", None)
 
     explicit = ver.get("status")
+    if explicit == "CALIBRATION_FAILED":
+        return "CALIBRATION_FAILED", ver
     if explicit == "BASELINE_NEEDS_REVIEW":
         return "BASELINE_NEEDS_REVIEW", ver
     if sample_count <= 0:
-        return "NOT_CALIBRATED", ver
+        return ("COLLECTING_SAMPLES" if ver.get("calibration_active") else "NOT_CALIBRATED"), ver
     if sample_count < min_samples or calibration_status != BASELINE_STATUS_READY:
         return "COLLECTING_SAMPLES", ver
     if _is_explicitly_verified_healthy(ver):
@@ -277,6 +375,8 @@ class PredictXBackendService:
             random_state=42,
         )
         self._risk_engine = RiskAssessmentEngine()
+        self._explainer = MotorFaultExplainer(self._predictor) if self._predictor is not None else None
+        self._quality_monitor = SensorDataQualityMonitor(DataQualityConfig())
         self._stored_healthy_vectors: dict[str, list[list[float]]] = {}
         self._restore_from_database()
 
@@ -365,6 +465,7 @@ class PredictXBackendService:
                         state.candidate_fault = str(last["predicted_class"])
                     else:
                         state.candidate_fault = "NORMAL"
+                    self._quality_monitor.seed_motor_history(motor_id, recent)
 
             self._refit_shared_isolation_forest()
 
@@ -406,12 +507,21 @@ class PredictXBackendService:
         cfg = row["configuration"]
         raw_b = row.get("baseline_statistics") or {}
         min_samples = int(cfg.get("baseline_min_samples", 20))
-        v_status, _ = _resolve_verification_status(
+        sample_count = int(row["sample_count"])
+        v_status, ver_payload = _resolve_verification_status(
             raw_baseline=raw_b,
             configuration=cfg,
             calibration_status=row["calibration_status"],
-            sample_count=int(row["sample_count"]),
+            sample_count=sample_count,
             min_samples=min_samples,
+        )
+        cal_active = bool(ver_payload.get("calibration_active", False))
+        b_state = _resolve_baseline_state(
+            verification_status=v_status,
+            calibration_status=row["calibration_status"],
+            sample_count=sample_count,
+            min_samples=min_samples,
+            calibration_active=cal_active,
         )
         return MotorResponse(
             motor_id=row["motor_id"],
@@ -421,8 +531,12 @@ class PredictXBackendService:
             is_active=bool(row["is_active"]),
             configuration=MotorConfigurationSchema(**cfg),
             calibration_status=row["calibration_status"],
+            baseline_state=b_state,  # type: ignore[arg-type]
             verification_status=v_status,  # type: ignore[arg-type]
-            sample_count=int(row["sample_count"]),
+            sample_count=sample_count,
+            calibration_active=cal_active,
+            rejected_sample_count=int(ver_payload.get("rejected_sample_count", 0)),
+            last_rejection_reason=ver_payload.get("last_rejection_reason"),
             baseline_updated_at=row.get("baseline_updated_at"),
         )
 
@@ -556,6 +670,11 @@ class PredictXBackendService:
                 f"Rejected baseline sample for {motor_id!r}: current_rms={ordered['current_rms']:.4f} A "
                 f"exceeds healthy threshold {baseline_cfg.current_rms_threshold:.4f} A"
             )
+        if ordered["vib_std"] >= baseline_cfg.vib_std_threshold:
+            raise BaselineOperationError(
+                f"Rejected baseline sample for {motor_id!r}: vib_std={ordered['vib_std']:.4f} m/s^2 "
+                f"exceeds healthy threshold {baseline_cfg.vib_std_threshold:.4f} m/s^2"
+            )
         if ordered["rpm"] < RPM_MIN_VALID:
             raise BaselineOperationError(
                 f"Rejected baseline sample for {motor_id!r}: rpm={ordered['rpm']:.1f} is below operating floor ({RPM_MIN_VALID})"
@@ -637,14 +756,20 @@ class PredictXBackendService:
                     ver_payload["inspection_notes"] = payload.inspection_notes
                 next_v_status = "VERIFIED_HEALTHY_BASELINE"
             else:
+                ver_reset = {} if payload.reset_existing else dict(existing_ver)
+                ver_reset["consecutive_rejections"] = 0
+                ver_reset["last_rejection_reason"] = None
+                if ver_reset.get("status") == "CALIBRATION_FAILED":
+                    ver_reset["status"] = "COLLECTING_SAMPLES" if count > 0 else "NOT_CALIBRATED"
                 ver_payload = _post_calibration_verification_payload(
                     configuration=cfg,
-                    existing_ver={} if payload.reset_existing else existing_ver,
+                    existing_ver=ver_reset,
                     sample_count=count,
                     min_samples=min_samples,
                     calibration_status=status,
                     require_inspection_approval_override=payload.require_inspection_approval,
                     inspection_notes=payload.inspection_notes,
+                    calibration_active=(count < min_samples or status != BASELINE_STATUS_READY),
                 )
                 next_v_status = str(ver_payload["status"])
             baseline_json = _baseline_stats_to_dict(
@@ -672,12 +797,24 @@ class PredictXBackendService:
             )
             self._refit_shared_isolation_forest()
 
+            cal_active_now = bool(ver_payload.get("calibration_active", False))
+            b_state_now = _resolve_baseline_state(
+                verification_status=next_v_status,
+                calibration_status=status,
+                sample_count=count,
+                min_samples=min_samples,
+                calibration_active=cal_active_now,
+            )
             return BaselineResponse(
                 motor_id=motor_id,
                 calibration_status=status,  # type: ignore[arg-type]
+                baseline_state=b_state_now,  # type: ignore[arg-type]
                 verification_status=next_v_status,  # type: ignore[arg-type]
                 sample_count=count,
                 min_samples=min_samples,
+                calibration_active=cal_active_now,
+                rejected_sample_count=int(ver_payload.get("rejected_sample_count", 0)),
+                last_rejection_reason=ver_payload.get("last_rejection_reason"),
                 updated_at=now_iso,
                 verification_details=ver_payload,
                 baseline_statistics=_public_baseline_view(baseline_json, status, count, min_samples),
@@ -709,6 +846,8 @@ class PredictXBackendService:
                         "healthy_condition_confirmed=true is required before approving a verified healthy baseline"
                     )
                 next_v_status = "VERIFIED_HEALTHY_BASELINE"
+            elif payload.decision == "REJECT":
+                next_v_status = "CALIBRATION_FAILED"
             else:
                 next_v_status = "BASELINE_NEEDS_REVIEW"
 
@@ -720,6 +859,11 @@ class PredictXBackendService:
                 or existing_ver.get("onboarding_mode")
                 or ("LEGACY_UNSPECIFIED" if not _has_explicit_passport(row["configuration"]) else "NEW_MOTOR")
             )
+            failure_reason = (
+                (payload.inspection_notes or "Baseline rejected by engineer inspection")
+                if payload.decision == "REJECT"
+                else None
+            )
             ver_payload = {
                 "status": next_v_status,
                 "require_inspection_approval": existing_ver.get("require_inspection_approval", False),
@@ -729,6 +873,10 @@ class PredictXBackendService:
                 "decision": payload.decision,
                 "verified_by": payload.reviewer,
                 "verified_at": now_iso,
+                "calibration_active": False,
+                "rejected_sample_count": int(existing_ver.get("rejected_sample_count", 0)),
+                "consecutive_rejections": 0,
+                "last_rejection_reason": failure_reason,
             }
             raw_stats["verification"] = ver_payload
             self._motor_repo.upsert_baseline(
@@ -749,12 +897,23 @@ class PredictXBackendService:
                 created_at=now_iso,
             )
 
+            b_state_now = _resolve_baseline_state(
+                verification_status=next_v_status,
+                calibration_status=cal_status,
+                sample_count=count,
+                min_samples=min_samples,
+                calibration_active=False,
+            )
             return BaselineResponse(
                 motor_id=motor_id,
                 calibration_status=cal_status,  # type: ignore[arg-type]
+                baseline_state=b_state_now,  # type: ignore[arg-type]
                 verification_status=next_v_status,  # type: ignore[arg-type]
                 sample_count=count,
                 min_samples=min_samples,
+                calibration_active=False,
+                rejected_sample_count=int(ver_payload.get("rejected_sample_count", 0)),
+                last_rejection_reason=ver_payload.get("last_rejection_reason"),
                 updated_at=now_iso,
                 verification_details=ver_payload,
                 baseline_statistics=_public_baseline_view(raw_stats, cal_status, count, min_samples),
@@ -775,12 +934,24 @@ class PredictXBackendService:
                 sample_count=count,
                 min_samples=min_samples,
             )
+            cal_active = bool(ver_payload.get("calibration_active", False))
+            b_state = _resolve_baseline_state(
+                verification_status=v_status,
+                calibration_status=status,
+                sample_count=count,
+                min_samples=min_samples,
+                calibration_active=cal_active,
+            )
             return BaselineResponse(
                 motor_id=motor_id,
                 calibration_status=status,  # type: ignore[arg-type]
+                baseline_state=b_state,  # type: ignore[arg-type]
                 verification_status=v_status,  # type: ignore[arg-type]
                 sample_count=count,
                 min_samples=min_samples,
+                calibration_active=cal_active,
+                rejected_sample_count=int(ver_payload.get("rejected_sample_count", 0)),
+                last_rejection_reason=ver_payload.get("last_rejection_reason"),
                 updated_at=row.get("baseline_updated_at"),
                 verification_details=ver_payload,
                 baseline_statistics=_public_baseline_view(raw_stats, status, count, min_samples),
@@ -807,6 +978,11 @@ class PredictXBackendService:
             state = self._monitor.get_state(motor_id)
             vib_arr = np.asarray(payload.vibration_samples, dtype=np.float64)
             curr_arr = np.asarray(payload.current_samples, dtype=np.float64)
+            prev_rpm = (
+                float(payload.rpm)
+                if (not state.status_history and state.filtered_rpm == 0.0)
+                else state.filtered_rpm
+            )
 
             try:
                 extracted = extract_motor_features(
@@ -814,7 +990,7 @@ class PredictXBackendService:
                     current_samples=curr_arr,
                     rpm=float(payload.rpm),
                     temp_c=float(payload.temp_c),
-                    previous_rpm=state.filtered_rpm,
+                    previous_rpm=prev_rpm,
                     apply_rpm_ema=payload.apply_rpm_ema,
                 )
                 vib_diag = extract_vibration_diagnostic_features(vib_arr)
@@ -901,7 +1077,7 @@ class PredictXBackendService:
                     "input_mode": "DIRECT_FEATURES",
                     "baseline_status": self._baseline_manager.get_status(motor_id),
                 },
-                confirm_healthy_baseline=False,
+                confirm_healthy_baseline=bool(payload.confirm_healthy_baseline),
                 sim_meta=sim_meta,
             )
 
@@ -920,16 +1096,49 @@ class PredictXBackendService:
     ) -> ReadingAnalysisResponse:
         """Shared AI inference, health, anomaly, risk, and SQLite persistence helper."""
         state = self._monitor.get_state(motor_id)
-        baseline_update: dict[str, Any] | None = None
-        if confirm_healthy_baseline:
-            if self._baseline_manager.is_ready(motor_id):
-                raise BaselineOperationError(
-                    f"Motor {motor_id!r} baseline is already READY; use POST /baseline/start to recalibrate"
-                )
-            if sim_meta and str(sim_meta.get("scenario_label", "NORMAL")).upper() != "NORMAL":
-                raise BaselineOperationError(
-                    "Cannot confirm abnormal simulation scenario into healthy baseline"
-                )
+        baseline_cfg = self._monitor.get_baseline(motor_id)
+        motor_row = self._require_motor_row(motor_id)
+        motor_row_cfg = motor_row["configuration"]
+        existing_raw_b = self._motor_repo.get_baseline(motor_id) or {}
+        existing_b_stats = existing_raw_b.get("baseline_statistics") or {}
+        existing_ver = dict(existing_b_stats.get("verification") or {})
+        entry_min = self._baseline_manager._get_entry(motor_id).min_samples
+        is_hist_replay = bool(
+            sim_meta
+            and (
+                bool(sim_meta.get("historical_replay", False))
+                or str(sim_meta.get("origin", "")).upper() == "HISTORICAL_REPLAY"
+            )
+        )
+
+        # Stage 1: Intelligent Sensor Data Quality Validation BEFORE ML interpretation
+        quality_report = self._quality_monitor.evaluate(
+            motor_id,
+            extracted,
+            timestamp_iso=ts_iso,
+            is_historical_replay=is_hist_replay,
+            baseline_stats=existing_b_stats.get("stats"),
+            record_history=True,
+        )
+        quality_event_id = f"sqe_{uuid.uuid4().hex}"
+        if not quality_report.suitable_for_inference:
+            self._reading_repo.record_quality_event(
+                {
+                    "quality_event_id": quality_event_id,
+                    "motor_id": motor_id,
+                    "reading_id": None,
+                    "timestamp": ts_iso,
+                    "source": source,
+                    "overall_status": quality_report.overall_status,
+                    "quality_score": quality_report.quality_score,
+                    "suitable_for_inference": False,
+                    "detected_issues": quality_report.detected_issues,
+                    "sensor_results": quality_report.sensor_results,
+                    "explanation": quality_report.explanation,
+                    "raw_summary": {"extracted_features": extracted},
+                }
+            )
+            raise InvalidSensorInputError(f"Sensor quality validation failed: {quality_report.explanation}")
 
         inference = predictor.predict_from_features(extracted)
         state.filtered_rpm = extracted["rpm"]
@@ -943,58 +1152,125 @@ class PredictXBackendService:
             sensor_valid=True,
         )
 
-        if confirm_healthy_baseline:
-            if (
-                inference.predicted_class != "NORMAL"
-                or health.safety_override_triggered
-                or health.final_status != "NORMAL"
-            ):
-                raise BaselineOperationError(
-                    f"Rejected sample from baseline calibration: predicted={inference.predicted_class}, "
-                    f"status={health.final_status}"
-                )
-            try:
-                self._baseline_manager.add_healthy_sample(
-                    motor_id,
-                    extracted,
-                    is_healthy=True,
-                    detected_abnormal=False,
-                    predicted_class=inference.predicted_class,
-                )
-            except BaselineContaminationError as exc:
-                raise BaselineOperationError(str(exc)) from exc
+        baseline_update: dict[str, Any] | None = None
+        baseline_sample_accepted: bool | None = None
+        baseline_rejection_reason: str | None = None
 
-            vectors = self._stored_healthy_vectors.setdefault(motor_id, [])
-            vectors.append([float(extracted[name]) for name in RF_FEATURE_NAMES])
-            b_status = self._baseline_manager.get_status(motor_id)
-            b_count = self._baseline_manager.sample_count(motor_id)
-            b_stats = self._baseline_manager.get_stats(motor_id)
-            entry_min = self._baseline_manager._get_entry(motor_id).min_samples
-            existing_raw = self._motor_repo.get_baseline(motor_id) or {}
-            existing_b_stats = existing_raw.get("baseline_statistics") or {}
-            existing_ver = dict(existing_b_stats.get("verification") or {})
-            motor_row_cfg = self._require_motor_row(motor_id)["configuration"]
-            existing_ver = _post_calibration_verification_payload(
-                configuration=motor_row_cfg,
-                existing_ver=existing_ver,
-                sample_count=b_count,
-                min_samples=entry_min,
-                calibration_status=b_status,
+        cal_session_active = bool(existing_ver.get("calibration_active", False))
+        cal_already_ready = self._baseline_manager.is_ready(motor_id)
+
+        if (confirm_healthy_baseline or cal_session_active) and not cal_already_ready:
+            eligible, rejection_reason = _check_baseline_sample_eligibility(
+                extracted=extracted,
+                predicted_class=inference.predicted_class,
+                final_status=health.final_status,
+                safety_override_triggered=health.safety_override_triggered,
+                baseline_cfg=baseline_cfg,
+                sim_meta=sim_meta,
+                quality_report=quality_report,
             )
-            baseline_update = {
-                "motor_id": motor_id,
-                "baseline_statistics": _baseline_stats_to_dict(
-                    min_samples=entry_min,
-                    healthy_vectors=vectors,
-                    stats=b_stats,
-                    verification=existing_ver,
-                ),
-                "calibration_status": b_status,
-                "sample_count": b_count,
-                "updated_at": ts_iso,
-            }
-            if b_status == BASELINE_STATUS_READY:
-                self._refit_shared_isolation_forest()
+            vectors = self._stored_healthy_vectors.setdefault(motor_id, [])
+            if eligible:
+                try:
+                    self._baseline_manager.add_healthy_sample(
+                        motor_id,
+                        extracted,
+                        is_healthy=True,
+                        detected_abnormal=False,
+                        predicted_class=inference.predicted_class,
+                    )
+                    vectors.append([float(extracted[name]) for name in RF_FEATURE_NAMES])
+                    b_status = self._baseline_manager.get_status(motor_id)
+                    b_count = self._baseline_manager.sample_count(motor_id)
+                    b_stats = self._baseline_manager.get_stats(motor_id)
+
+                    ver_seed = dict(existing_ver)
+                    ver_seed["consecutive_rejections"] = 0
+                    ver_seed["last_rejection_reason"] = None
+                    if ver_seed.get("status") == "CALIBRATION_FAILED":
+                        ver_seed["status"] = "COLLECTING_SAMPLES"
+                    # Simulated calibration data never proves physical inspection health
+                    require_insp_override = bool(source == "SIMULATED")
+
+                    next_ver = _post_calibration_verification_payload(
+                        configuration=motor_row_cfg,
+                        existing_ver=ver_seed,
+                        sample_count=b_count,
+                        min_samples=entry_min,
+                        calibration_status=b_status,
+                        require_inspection_approval_override=require_insp_override,
+                        calibration_active=(b_status != BASELINE_STATUS_READY),
+                    )
+                    baseline_update = {
+                        "motor_id": motor_id,
+                        "baseline_statistics": _baseline_stats_to_dict(
+                            min_samples=entry_min,
+                            healthy_vectors=vectors,
+                            stats=b_stats,
+                            verification=next_ver,
+                        ),
+                        "calibration_status": b_status,
+                        "sample_count": b_count,
+                        "updated_at": ts_iso,
+                    }
+                    baseline_sample_accepted = True
+                    existing_ver = next_ver
+                    logger.info(
+                        "Baseline calibration sample accepted for motor=%s (%d/%d, status=%s)",
+                        motor_id,
+                        b_count,
+                        entry_min,
+                        b_status,
+                    )
+                    if b_status == BASELINE_STATUS_READY:
+                        self._refit_shared_isolation_forest()
+                except BaselineContaminationError as exc:
+                    rejection_reason = str(exc)
+                    eligible = False
+
+            if not eligible and rejection_reason is not None:
+                logger.warning(
+                    "Baseline calibration sample rejected for motor=%s: %s",
+                    motor_id,
+                    rejection_reason,
+                )
+                b_status = self._baseline_manager.get_status(motor_id)
+                b_count = self._baseline_manager.sample_count(motor_id)
+                b_stats = self._baseline_manager.get_stats(motor_id)
+                rejected_total = int(existing_ver.get("rejected_sample_count", 0)) + 1
+                consec_rej = int(existing_ver.get("consecutive_rejections", 0)) + 1
+                failed = consec_rej >= CALIBRATION_MAX_CONSECUTIVE_REJECTIONS
+                next_ver = dict(existing_ver)
+                next_ver["rejected_sample_count"] = rejected_total
+                next_ver["consecutive_rejections"] = consec_rej
+                next_ver["last_rejection_reason"] = rejection_reason
+                if failed:
+                    next_ver["status"] = "CALIBRATION_FAILED"
+                    next_ver["calibration_active"] = False
+                    logger.error(
+                        "Baseline calibration FAILED for motor=%s after %d consecutive rejections: %s",
+                        motor_id,
+                        consec_rej,
+                        rejection_reason,
+                    )
+                else:
+                    next_ver["calibration_active"] = True
+                    next_ver["status"] = "COLLECTING_SAMPLES"
+                baseline_update = {
+                    "motor_id": motor_id,
+                    "baseline_statistics": _baseline_stats_to_dict(
+                        min_samples=entry_min,
+                        healthy_vectors=vectors,
+                        stats=b_stats,
+                        verification=next_ver,
+                    ),
+                    "calibration_status": b_status,
+                    "sample_count": b_count,
+                    "updated_at": ts_iso,
+                }
+                baseline_sample_accepted = False
+                baseline_rejection_reason = rejection_reason
+                existing_ver = next_ver
 
         anomaly = self._detector.score(motor_id, extracted, sensor_valid=True)
         risk = self._risk_engine.assess(
@@ -1007,9 +1283,75 @@ class PredictXBackendService:
 
         reading_id = f"rdg_{uuid.uuid4().hex}"
         prediction_id = f"prd_{uuid.uuid4().hex}"
+        explanation_id = f"exp_{uuid.uuid4().hex}"
+
+        explainer = self._explainer if self._explainer is not None else MotorFaultExplainer(predictor)
+        explanation_res = explainer.explain(
+            extracted,
+            inference=inference,
+            baseline_cfg=baseline_cfg,
+            baseline_stats=existing_b_stats.get("stats"),
+            final_status=health.final_status,
+            safety_override_triggered=health.safety_override_triggered,
+            recommended_action=risk.recommended_action,
+        )
+
+        quality_event_row = {
+            "quality_event_id": quality_event_id,
+            "motor_id": motor_id,
+            "reading_id": reading_id,
+            "timestamp": ts_iso,
+            "source": source,
+            "overall_status": quality_report.overall_status,
+            "quality_score": quality_report.quality_score,
+            "suitable_for_inference": quality_report.suitable_for_inference,
+            "detected_issues": quality_report.detected_issues,
+            "sensor_results": quality_report.sensor_results,
+            "explanation": quality_report.explanation,
+            "raw_summary": {},
+        }
+        fault_explanation_row = {
+            "explanation_id": explanation_id,
+            "reading_id": reading_id,
+            "prediction_id": prediction_id,
+            "motor_id": motor_id,
+            "timestamp": ts_iso,
+            "predicted_class": explanation_res.predicted_class,
+            "confidence": explanation_res.confidence,
+            "method": explanation_res.method,
+            "base_value": explanation_res.base_value,
+            "feature_contributions": explanation_res.feature_contributions,
+            "top_features": explanation_res.top_features,
+            "sensor_observations": explanation_res.sensor_observations,
+            "explanation_summary": explanation_res.explanation_summary,
+            "recommended_next_action": explanation_res.recommended_next_action,
+        }
+
         current_baseline_status = self._baseline_manager.get_status(motor_id)
+        current_sample_count = self._baseline_manager.sample_count(motor_id)
+        current_v_status, current_ver_resolved = _resolve_verification_status(
+            raw_baseline={"verification": existing_ver},
+            configuration=motor_row_cfg,
+            calibration_status=current_baseline_status,
+            sample_count=current_sample_count,
+            min_samples=entry_min,
+        )
+        current_b_state = _resolve_baseline_state(
+            verification_status=current_v_status,
+            calibration_status=current_baseline_status,
+            sample_count=current_sample_count,
+            min_samples=entry_min,
+            calibration_active=bool(current_ver_resolved.get("calibration_active", False)),
+        )
         reliability = dict(sensor_reliability)
         reliability["baseline_status"] = current_baseline_status
+        reliability["baseline_state"] = current_b_state
+        reliability["quality_status"] = quality_report.overall_status
+        reliability["quality_score"] = quality_report.quality_score
+        if baseline_sample_accepted is not None:
+            reliability["baseline_sample_accepted"] = baseline_sample_accepted
+        if baseline_rejection_reason is not None:
+            reliability["baseline_rejection_reason"] = baseline_rejection_reason
 
         reading_row = {
             "reading_id": reading_id,
@@ -1043,6 +1385,43 @@ class PredictXBackendService:
             reading=reading_row,
             prediction=prediction_row,
             baseline_update=baseline_update,
+            quality_event=quality_event_row,
+            fault_explanation=fault_explanation_row,
+        )
+
+        quality_schema = SensorQualityReportSchema(
+            quality_event_id=quality_event_id,
+            motor_id=motor_id,
+            reading_id=reading_id,
+            timestamp=ts_iso,
+            source=source,
+            overall_status=quality_report.overall_status,  # type: ignore[arg-type]
+            quality_score=quality_report.quality_score,
+            suitable_for_inference=quality_report.suitable_for_inference,
+            baseline_eligible=quality_report.baseline_eligible,
+            detected_issues=quality_report.detected_issues,
+            sensor_results=quality_report.sensor_results,
+            explanation=quality_report.explanation,
+            score_formula=quality_report.score_formula,
+        )
+        explanation_schema = FaultExplanationSchema(
+            explanation_id=explanation_id,
+            reading_id=reading_id,
+            prediction_id=prediction_id,
+            motor_id=motor_id,
+            timestamp=ts_iso,
+            predicted_class=explanation_res.predicted_class,
+            confidence=explanation_res.confidence,
+            method=explanation_res.method,
+            shap_available=explanation_res.shap_available,
+            base_value=explanation_res.base_value,
+            reconstructed_probability=explanation_res.reconstructed_probability,
+            feature_contributions=explanation_res.feature_contributions,
+            global_feature_importances=explanation_res.global_feature_importances,
+            top_features=explanation_res.top_features,
+            sensor_observations=explanation_res.sensor_observations,
+            explanation_summary=explanation_res.explanation_summary,
+            recommended_next_action=explanation_res.recommended_next_action,
         )
 
         return ReadingAnalysisResponse(
@@ -1060,6 +1439,12 @@ class PredictXBackendService:
             anomaly_status=anomaly.anomaly_status,
             anomaly_score=anomaly.anomaly_score,
             baseline_status=current_baseline_status,  # type: ignore[arg-type]
+            baseline_state=current_b_state,  # type: ignore[arg-type]
+            verification_status=current_v_status,  # type: ignore[arg-type]
+            baseline_sample_count=current_sample_count,
+            baseline_min_samples=entry_min,
+            baseline_sample_accepted=baseline_sample_accepted,
+            baseline_rejection_reason=baseline_rejection_reason,
             health_index=health.health_index,
             maintenance_score=health.maintenance_score,
             maintenance_advice=health.maintenance_advice,
@@ -1070,15 +1455,184 @@ class PredictXBackendService:
             calibration_pending=risk.calibration_pending,
             safety_override_triggered=health.safety_override_triggered,
             confirmation_count=health.confirmation_count,
+            sensor_quality=quality_schema,
+            fault_explanation=explanation_schema,
         )
+
+    def _compute_fallback_explanation(self, motor_id: str, latest: Mapping[str, Any]) -> dict[str, Any] | None:
+        if self._predictor is None:
+            return None
+        feats = latest.get("extracted_features")
+        if not feats:
+            return None
+        baseline_cfg = self._monitor.get_baseline(motor_id)
+        raw_b = self._motor_repo.get_baseline(motor_id) or {}
+        stats = (raw_b.get("baseline_statistics") or {}).get("stats")
+        explainer = self._explainer if self._explainer is not None else MotorFaultExplainer(self._predictor)
+        res = explainer.explain(
+            feats,
+            baseline_cfg=baseline_cfg,
+            baseline_stats=stats,
+            final_status=latest.get("final_status"),
+            safety_override_triggered=bool(latest.get("safety_override_triggered", False)),
+            recommended_action=latest.get("maintenance_recommendation"),
+        )
+        out = res.to_dict()
+        out["reading_id"] = latest.get("reading_id")
+        out["prediction_id"] = latest.get("prediction_id")
+        out["motor_id"] = motor_id
+        out["timestamp"] = latest.get("timestamp")
+        return out
 
     def get_latest_reading(self, motor_id: str) -> LatestMotorReadingResponse:
         self._require_motor_row(motor_id)
         latest = self._reading_repo.get_latest_for_motor(motor_id)
+        if latest is not None and latest.get("fault_explanation") is None:
+            latest["fault_explanation"] = self._compute_fallback_explanation(motor_id, latest)
         return LatestMotorReadingResponse(
             motor_id=motor_id,
             has_readings=latest is not None,
             latest=self._record_to_history_response(latest) if latest is not None else None,
+        )
+
+    def get_latest_explanation(self, motor_id: str) -> FaultExplanationSchema:
+        """Return latest stored AI fault explanation (or compute from latest reading)."""
+        self._require_motor_row(motor_id)
+        stored = self._reading_repo.get_latest_explanation_for_motor(motor_id)
+        if stored is not None:
+            return FaultExplanationSchema(**stored)
+        latest = self._reading_repo.get_latest_for_motor(motor_id)
+        if latest is None:
+            raise BaselineOperationError(f"No readings available yet to explain for motor {motor_id!r}")
+        if self._predictor is None:
+            raise ModelNotReadyError("Pretrained Random Forest model is unavailable for fault explanation")
+        computed = self._compute_fallback_explanation(motor_id, latest)
+        assert computed is not None
+        return FaultExplanationSchema(**computed)
+
+    def evaluate_and_record_quality(
+        self,
+        motor_id: str,
+        raw_payload: Mapping[str, Any],
+    ) -> SensorQualityReportSchema:
+        """Evaluate arbitrary raw telemetry for quality checks and always record the result."""
+        with self._lock:
+            self._require_motor_row(motor_id)
+            raw_b = self._motor_repo.get_baseline(motor_id) or {}
+            stats = (raw_b.get("baseline_statistics") or {}).get("stats")
+            src = str(raw_payload.get("source") or "SIMULATED")
+            ts_raw = raw_payload.get("timestamp")
+            try:
+                ts_iso = normalize_utc_timestamp(ts_raw) if ts_raw is not None else utc_now_iso()
+            except ValueError:
+                ts_iso = str(ts_raw)
+
+            features_map = raw_payload.get("features") if isinstance(raw_payload.get("features"), Mapping) else raw_payload
+            report = self._quality_monitor.evaluate(
+                motor_id,
+                features_map,
+                timestamp_iso=ts_iso,
+                baseline_stats=stats,
+                record_history=True,
+            )
+            q_id = f"sqe_{uuid.uuid4().hex}"
+            self._reading_repo.record_quality_event(
+                {
+                    "quality_event_id": q_id,
+                    "motor_id": motor_id,
+                    "reading_id": None,
+                    "timestamp": report.timestamp,
+                    "source": src,
+                    "overall_status": report.overall_status,
+                    "quality_score": report.quality_score,
+                    "suitable_for_inference": report.suitable_for_inference,
+                    "detected_issues": report.detected_issues,
+                    "sensor_results": report.sensor_results,
+                    "explanation": report.explanation,
+                    "raw_summary": {"keys": list(features_map.keys()) if isinstance(features_map, Mapping) else []},
+                }
+            )
+            return SensorQualityReportSchema(
+                quality_event_id=q_id,
+                motor_id=motor_id,
+                reading_id=None,
+                timestamp=report.timestamp,
+                source=src,
+                overall_status=report.overall_status,  # type: ignore[arg-type]
+                quality_score=report.quality_score,
+                suitable_for_inference=report.suitable_for_inference,
+                baseline_eligible=report.baseline_eligible,
+                detected_issues=report.detected_issues,
+                sensor_results=report.sensor_results,
+                explanation=report.explanation,
+                score_formula=report.score_formula,
+            )
+
+    def record_rejected_request_quality(
+        self,
+        motor_id: str,
+        raw_payload: Any,
+        error_detail: str,
+    ) -> None:
+        """Record an HTTP-422 rejected reading payload in sensor_quality_events (never silently drop)."""
+        with self._lock:
+            if self._motor_repo.get_motor(motor_id) is None:
+                return
+            payload_map = raw_payload if isinstance(raw_payload, Mapping) else {}
+            features_map = payload_map.get("features") if isinstance(payload_map.get("features"), Mapping) else payload_map
+            ts_raw = payload_map.get("timestamp")
+            try:
+                ts_iso = normalize_utc_timestamp(ts_raw) if ts_raw is not None else utc_now_iso()
+            except Exception:
+                ts_iso = utc_now_iso()
+            src = str(payload_map.get("source") or "UNKNOWN")
+
+            # If payload contains scalar 8 features or partial features, inspect via quality monitor; otherwise log INVALID directly
+            if isinstance(features_map, Mapping) and any(k in features_map for k in RF_FEATURE_NAMES + ("temp_c",)):
+                report = self._quality_monitor.evaluate(
+                    motor_id,
+                    features_map,
+                    timestamp_iso=ts_iso,
+                    record_history=False,
+                )
+                status_val = QUALITY_STATUS_INVALID if report.overall_status == "VALID" else report.overall_status
+                issues = report.detected_issues or ["SCHEMA_VALIDATION_ERROR"]
+                sensor_res = report.sensor_results
+                score_val = min(25.0, report.quality_score) if status_val == QUALITY_STATUS_INVALID else report.quality_score
+                expl = f"{report.explanation} ({error_detail})"
+            else:
+                status_val = QUALITY_STATUS_INVALID
+                issues = ["INVALID_WINDOW_OR_SCHEMA"]
+                sensor_res = {}
+                score_val = 0.0
+                expl = f"Rejected incoming sensor payload before inference: {error_detail}"
+
+            self._reading_repo.record_quality_event(
+                {
+                    "quality_event_id": f"sqe_{uuid.uuid4().hex}",
+                    "motor_id": motor_id,
+                    "reading_id": None,
+                    "timestamp": ts_iso,
+                    "source": src,
+                    "overall_status": status_val,
+                    "quality_score": score_val,
+                    "suitable_for_inference": False,
+                    "detected_issues": issues,
+                    "sensor_results": sensor_res,
+                    "explanation": expl,
+                    "raw_summary": {"validation_error": error_detail[:400]},
+                }
+            )
+
+    def get_quality_history(self, motor_id: str, *, limit: int = 50) -> SensorQualityHistoryResponse:
+        """Return persisted sensor data quality events and status summary for ``motor_id``."""
+        self._require_motor_row(motor_id)
+        events, counts = self._reading_repo.list_quality_events(motor_id, limit=limit)
+        return SensorQualityHistoryResponse(
+            motor_id=motor_id,
+            total_events=sum(counts.values()),
+            status_counts=counts,
+            events=[SensorQualityReportSchema(**ev) for ev in events],
         )
 
     def get_motor_history(
@@ -1117,14 +1671,26 @@ class PredictXBackendService:
             cfg = row.pop("configuration", {})
             raw_b = row.pop("baseline_statistics", {})
             min_samples = int(cfg.get("baseline_min_samples", self._settings.min_baseline_samples))
-            v_status, _ = _resolve_verification_status(
+            sample_cnt = int(row["sample_count"])
+            v_status, ver_payload = _resolve_verification_status(
                 raw_baseline=raw_b,
                 configuration=cfg,
                 calibration_status=row["calibration_status"],
-                sample_count=int(row["sample_count"]),
+                sample_count=sample_cnt,
                 min_samples=min_samples,
             )
+            cal_active = bool(ver_payload.get("calibration_active", False))
             row["verification_status"] = v_status
+            row["calibration_active"] = cal_active
+            row["rejected_sample_count"] = int(ver_payload.get("rejected_sample_count", 0))
+            row["last_rejection_reason"] = ver_payload.get("last_rejection_reason")
+            row["baseline_state"] = _resolve_baseline_state(
+                verification_status=v_status,
+                calibration_status=row["calibration_status"],
+                sample_count=sample_cnt,
+                min_samples=min_samples,
+                calibration_active=cal_active,
+            )
             summaries.append(OverviewMotorSummary(**row))
         active_count = sum(1 for m in summaries if m.is_active)
         inactive_count = len(summaries) - active_count

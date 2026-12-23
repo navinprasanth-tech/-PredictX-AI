@@ -1,4 +1,4 @@
-"""PredictX AI Operations Command Centre entrypoint (`streamlit run dashboard/app.py`)."""
+"""PredictX AI simplified command centre entrypoint (`streamlit run dashboard/app.py`)."""
 
 from __future__ import annotations
 
@@ -24,50 +24,76 @@ def main() -> None:
     )
     apply_industrial_theme()
 
-    pages = [
-        st.Page(
-            "pages/1_Operations_Overview.py",
-            title="Operations Overview",
-            icon=":material/monitoring:",
-            default=True,
-        ),
-        st.Page(
-            "pages/2_Motor_Explorer.py",
-            title="Motor Explorer",
-            icon=":material/precision_manufacturing:",
-        ),
-        st.Page(
-            "pages/3_Health_and_Baseline.py",
-            title="Health & Baseline",
-            icon=":material/ssid_chart:",
-        ),
-        st.Page(
-            "pages/4_Alerts_and_Maintenance.py",
-            title="Alerts & Maintenance",
-            icon=":material/notifications_active:",
-        ),
-        st.Page(
-            "pages/5_Simulation_Lab.py",
-            title="Simulation Lab",
-            icon=":material/science:",
-        ),
-        st.Page(
-            "pages/6_Model_Benchmark_Lab.py",
-            title="Model Benchmark Lab",
-            icon=":material/analytics:",
-        ),
-        st.Page(
-            "pages/7_Motor_Management_Passport.py",
-            title="Motor Management & Passport",
-            icon=":material/badge:",
-        ),
-        st.Page(
-            "pages/8_System_and_Sensor_Monitoring.py",
-            title="System & Sensor Monitoring",
-            icon=":material/sensors:",
-        ),
-    ]
-    nav = st.navigation(pages, position="sidebar")
+    pages = {
+        "PredictX AI": [
+            st.Page(
+                "pages/0_Live_Monitor.py",
+                title="Live Monitor",
+                icon=":material/sensors:",
+                default=True,
+            ),
+            st.Page(
+                "pages/add_motor.py",
+                title="Add Motor",
+                icon=":material/add_circle:",
+            ),
+            st.Page(
+                "pages/manual_test.py",
+                title="Manual Test",
+                icon=":material/tune:",
+            ),
+        ],
+        "Research & Benchmarks": [
+            st.Page(
+                "pages/dataset_model_insights.py",
+                title="Dataset & Model Insights",
+                icon=":material/insights:",
+            ),
+            st.Page(
+                "pages/6_Model_Benchmark_Lab.py",
+                title="Model Benchmark Lab",
+                icon=":material/analytics:",
+            ),
+        ],
+        "Advanced Tools": [
+            st.Page(
+                "pages/1_Operations_Overview.py",
+                title="Operations Overview",
+                icon=":material/monitoring:",
+            ),
+            st.Page(
+                "pages/2_Motor_Explorer.py",
+                title="Motor Explorer",
+                icon=":material/precision_manufacturing:",
+            ),
+            st.Page(
+                "pages/3_Health_and_Baseline.py",
+                title="Health & Baseline",
+                icon=":material/ssid_chart:",
+            ),
+            st.Page(
+                "pages/4_Alerts_and_Maintenance.py",
+                title="Alerts & Maintenance",
+                icon=":material/notifications_active:",
+            ),
+            st.Page(
+                "pages/7_Motor_Management_Passport.py",
+                title="Motor Management & Passport",
+                icon=":material/badge:",
+            ),
+            st.Page(
+                "pages/8_System_and_Sensor_Monitoring.py",
+                title="System & Sensor Monitoring",
+                icon=":material/dns:",
+            ),
+            st.Page(
+                "pages/5_Simulation_Lab.py",
+                title="Classic Simulation Lab",
+                icon=":material/science:",
+            ),
+        ],
+    }
+    nav = st.navigation(pages, position="sidebar", expanded=5)
     nav.run()
 
 

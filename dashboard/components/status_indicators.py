@@ -102,6 +102,45 @@ def apply_industrial_theme() -> None:
         .px-mono {{
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         }}
+        .px-hero-card {{
+            background-color: {THEME_COLORS["bg_surface"]};
+            border: 1px solid {THEME_COLORS["border"]};
+            border-radius: 12px;
+            padding: 1.15rem 1.35rem;
+            height: 100%;
+        }}
+        .px-hero-label {{
+            font-size: 0.74rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: {THEME_COLORS["text_muted"]};
+            margin-bottom: 0.3rem;
+        }}
+        .px-hero-status {{
+            font-size: 1.75rem;
+            font-weight: 700;
+            line-height: 1.15;
+            margin-bottom: 0.35rem;
+        }}
+        .px-hero-detail {{
+            font-size: 0.92rem;
+            color: {THEME_COLORS["text_primary"]};
+            opacity: 0.9;
+        }}
+        .px-sensor-card {{
+            background-color: {THEME_COLORS["bg_surface"]};
+            border: 1px solid {THEME_COLORS["border"]};
+            border-radius: 10px;
+            padding: 0.9rem 1rem;
+            height: 100%;
+        }}
+        .px-sensor-val {{
+            font-size: 1.65rem;
+            font-weight: 700;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            color: {THEME_COLORS["text_primary"]};
+            line-height: 1.2;
+        }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -152,8 +191,8 @@ def risk_badge_html(category: str | None) -> str:
 
 def status_badge_html(status: str | None) -> str:
     st_val = (status or "UNKNOWN").upper()
-    if st_val in ("NORMAL", "READY", "ACTIVE", "HEALTHY", "RESOLVED"):
-        return _badge(st_val, "#6EE7B7", "#064E3B55")
+    if st_val in ("NORMAL", "READY", "BASELINE_READY", "ACTIVE", "HEALTHY", "RESOLVED", "VERIFIED_HEALTHY"):
+        return _badge(st_val.replace("_", " "), "#6EE7B7", "#064E3B55")
     if st_val in (
         "CALIBRATING",
         "MEDIUM",
@@ -165,7 +204,17 @@ def status_badge_html(status: str | None) -> str:
         "CALIBRATION_READY",
     ):
         return _badge(st_val.replace("_", " "), "#FCD34D", "#78350F55")
-    if st_val in ("OVERHEAT", "OVERCURRENT", "UNBALANCE", "ANOMALY", "LOW_HEALTH", "SENSOR_ERROR", "UNAVAILABLE", "BASELINE_NEEDS_REVIEW"):
+    if st_val in (
+        "OVERHEAT",
+        "OVERCURRENT",
+        "UNBALANCE",
+        "ANOMALY",
+        "LOW_HEALTH",
+        "SENSOR_ERROR",
+        "UNAVAILABLE",
+        "BASELINE_NEEDS_REVIEW",
+        "CALIBRATION_FAILED",
+    ):
         return _badge(st_val.replace("_", " "), "#FCA5A5", "#7F1D1D55")
     return _badge(st_val.replace("_", " "), "#CBD5E1", "#33415588")
 
@@ -174,6 +223,8 @@ def verification_badge_html(verification_status: str | None) -> str:
     v = (verification_status or "NOT_CALIBRATED").upper()
     if v == "VERIFIED_HEALTHY_BASELINE":
         return _badge("VERIFIED HEALTHY BASELINE", "#6EE7B7", "#064E3B66")
+    if v == "VERIFIED_HEALTHY":
+        return _badge("VERIFIED_HEALTHY", "#6EE7B7", "#064E3B66")
     if v == "CALIBRATION_READY":
         return _badge("CALIBRATION READY", "#7DD3FC", "#0C4A6E66")
     if v == "PENDING_HEALTH_VERIFICATION":
@@ -181,10 +232,90 @@ def verification_badge_html(verification_status: str | None) -> str:
     if v == "PROVISIONAL_BASELINE":
         return _badge("PROVISIONAL BASELINE", "#FCD34D", "#78350F66")
     if v == "COLLECTING_SAMPLES":
-        return _badge("COLLECTING SAMPLES", "#7DD3FC", "#0C4A6E66")
+        return _badge("CALIBRATING", "#7DD3FC", "#0C4A6E66")
     if v == "BASELINE_NEEDS_REVIEW":
         return _badge("BASELINE NEEDS REVIEW", "#FCA5A5", "#7F1D1D66")
+    if v == "CALIBRATION_FAILED":
+        return _badge("CALIBRATION FAILED", "#FCA5A5", "#7F1D1D66")
     return _badge("NOT CALIBRATED", THEME_COLORS["neutral"], "#1E293B")
+
+
+def format_baseline_status_panel(
+    baseline_resp: dict[str, Any] | None,
+    *,
+    anomaly_status: str | None = None,
+) -> dict[str, Any]:
+    """Return 4 clearly separated calibration & verification indicators for UI panels."""
+    b = baseline_resp or {}
+    collected = int(b.get("sample_count", 0))
+    required = max(1, int(b.get("min_samples", 20)))
+    cal_status = str(b.get("calibration_status", "CALIBRATING")).upper()
+    v_status = str(b.get("verification_status", "NOT_CALIBRATED")).upper()
+    b_state = str(b.get("baseline_state") or "").upper()
+    cal_active = bool(b.get("calibration_active", False))
+
+    if not b_state:
+        if v_status == "CALIBRATION_FAILED":
+            b_state = "CALIBRATION_FAILED"
+        elif cal_status == "READY" and collected >= required:
+            b_state = "BASELINE_READY"
+        elif collected > 0 or cal_active:
+            b_state = "CALIBRATING"
+        else:
+            b_state = "NOT_CALIBRATED"
+
+    if b_state == "CALIBRATION_FAILED":
+        baseline_label = "CALIBRATION_FAILED"
+        baseline_tone = "high"
+    elif b_state == "BASELINE_READY":
+        baseline_label = "READY"
+        baseline_tone = "low"
+    elif b_state == "CALIBRATING":
+        baseline_label = "CALIBRATING"
+        baseline_tone = "medium"
+    else:
+        baseline_label = "NOT_CALIBRATED"
+        baseline_tone = "neutral"
+
+    if v_status == "VERIFIED_HEALTHY_BASELINE":
+        ver_label = "VERIFIED_HEALTHY"
+        ver_tone = "low"
+    elif v_status in ("PENDING_HEALTH_VERIFICATION", "CALIBRATION_READY", "PROVISIONAL_BASELINE"):
+        ver_label = "PENDING"
+        ver_tone = "medium"
+    elif v_status == "BASELINE_NEEDS_REVIEW":
+        ver_label = "NEEDS REVIEW"
+        ver_tone = "high"
+    elif v_status == "CALIBRATION_FAILED":
+        ver_label = "CALIBRATION_FAILED"
+        ver_tone = "high"
+    else:
+        ver_label = "NOT VERIFIED"
+        ver_tone = "neutral"
+
+    if cal_status == "READY" and (anomaly_status not in (None, "CALIBRATING")):
+        anom_label = "BASELINE AVAILABLE"
+        anom_tone = "low"
+    elif cal_status == "READY":
+        anom_label = "BASELINE AVAILABLE"
+        anom_tone = "low"
+    else:
+        anom_label = "WAITING FOR BASELINE"
+        anom_tone = "medium"
+
+    return {
+        "calibration_text": f"{collected}/{required} samples",
+        "collected": collected,
+        "required": required,
+        "baseline_label": baseline_label,
+        "baseline_tone": baseline_tone,
+        "health_verification": ver_label,
+        "verification_tone": ver_tone,
+        "anomaly_readiness": anom_label,
+        "anomaly_tone": anom_tone,
+        "rejected_sample_count": int(b.get("rejected_sample_count", 0)),
+        "last_rejection_reason": b.get("last_rejection_reason"),
+    }
 
 
 def source_badge_html(source: str | None) -> str:

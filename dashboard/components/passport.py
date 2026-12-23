@@ -8,6 +8,8 @@ from typing import Any
 import streamlit as st
 
 from dashboard.components.status_indicators import (
+    format_baseline_status_panel,
+    render_metric_card,
     risk_badge_html,
     source_badge_html,
     status_badge_html,
@@ -31,25 +33,22 @@ def render_calibration_progress(baseline: dict[str, Any]) -> None:
     )
     st.progress(pct, text=f"Sample Collection Progress: {collected} / {required} confirmed healthy samples")
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
+    panel = format_baseline_status_panel(baseline)
     with c1:
-        step1_done = collected >= required
-        st.caption(f"1. Sample Count (`>= {required}`): **{'Complete' if step1_done else f'{collected}/{required}'}**")
+        render_metric_card("Calibration", panel["calibration_text"], "Eligible healthy samples", tone=panel["baseline_tone"])
     with c2:
-        has_stats = bool((baseline.get("baseline_statistics") or {}).get("stats"))
-        st.caption(f"2. Robust Median/MAD Calculated: **{'Yes' if has_stats else 'Pending'}**")
+        render_metric_card("Baseline", panel["baseline_label"], "Statistical readiness", tone=panel["baseline_tone"])
     with c3:
-        if v_status == "VERIFIED_HEALTHY_BASELINE":
-            step3 = "Approved Verified Healthy"
-        elif v_status == "BASELINE_NEEDS_REVIEW":
-            step3 = "Review / Rejection Flagged"
-        elif v_status == "CALIBRATION_READY":
-            step3 = "Stats Ready — Awaiting Verification"
-        elif v_status in ("PENDING_HEALTH_VERIFICATION", "PROVISIONAL_BASELINE"):
-            step3 = "Pending Healthy Verification"
-        else:
-            step3 = "Not Ready for Verification"
-        st.caption(f"3. Healthy Verification: **{step3}**")
+        render_metric_card("Health Verification", panel["health_verification"], "Engineer physical approval", tone=panel["verification_tone"])
+    with c4:
+        render_metric_card("Anomaly Detection", panel["anomaly_readiness"], "Shared Isolation Forest", tone=panel["anomaly_tone"])
+
+    if panel["rejected_sample_count"] > 0 or panel["last_rejection_reason"]:
+        st.caption(
+            f"Rejected calibration candidates: `{panel['rejected_sample_count']}`"
+            + (f" · Last reason: {panel['last_rejection_reason']}" if panel["last_rejection_reason"] else "")
+        )
 
     if details.get("verified_at"):
         st.caption(

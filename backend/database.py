@@ -127,6 +127,45 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         FOREIGN KEY (reading_id) REFERENCES readings(reading_id) ON DELETE RESTRICT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS sensor_quality_events (
+        quality_event_id TEXT PRIMARY KEY,
+        motor_id TEXT NOT NULL,
+        reading_id TEXT,
+        timestamp TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'UNKNOWN',
+        overall_status TEXT NOT NULL CHECK (overall_status IN ('VALID', 'WARNING', 'INVALID', 'STALE')),
+        quality_score REAL NOT NULL,
+        suitable_for_inference INTEGER NOT NULL CHECK (suitable_for_inference IN (0, 1)),
+        detected_issues TEXT NOT NULL DEFAULT '[]',
+        sensor_results TEXT NOT NULL DEFAULT '{}',
+        explanation TEXT NOT NULL,
+        raw_summary TEXT NOT NULL DEFAULT '{}',
+        FOREIGN KEY (motor_id) REFERENCES motors(motor_id) ON DELETE RESTRICT,
+        FOREIGN KEY (reading_id) REFERENCES readings(reading_id) ON DELETE RESTRICT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS fault_explanations (
+        explanation_id TEXT PRIMARY KEY,
+        reading_id TEXT NOT NULL UNIQUE,
+        prediction_id TEXT NOT NULL UNIQUE,
+        motor_id TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        predicted_class TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        method TEXT NOT NULL,
+        base_value REAL NOT NULL,
+        feature_contributions TEXT NOT NULL,
+        top_features TEXT NOT NULL,
+        sensor_observations TEXT NOT NULL,
+        explanation_summary TEXT NOT NULL,
+        recommended_next_action TEXT NOT NULL,
+        FOREIGN KEY (reading_id) REFERENCES readings(reading_id) ON DELETE RESTRICT,
+        FOREIGN KEY (prediction_id) REFERENCES predictions(prediction_id) ON DELETE RESTRICT,
+        FOREIGN KEY (motor_id) REFERENCES motors(motor_id) ON DELETE RESTRICT
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_motors_is_active ON motors(is_active)",
     "CREATE INDEX IF NOT EXISTS idx_readings_motor_timestamp ON readings(motor_id, timestamp DESC)",
     "CREATE INDEX IF NOT EXISTS idx_readings_timestamp ON readings(timestamp DESC)",
@@ -136,6 +175,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_baselines_status ON motor_baselines(calibration_status)",
     "CREATE INDEX IF NOT EXISTS idx_alert_workflows_motor ON alert_workflows(motor_id, workflow_status)",
     "CREATE INDEX IF NOT EXISTS idx_maint_events_motor_time ON maintenance_events(motor_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_quality_events_motor_time ON sensor_quality_events(motor_id, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_quality_events_status ON sensor_quality_events(overall_status)",
+    "CREATE INDEX IF NOT EXISTS idx_fault_exp_motor_time ON fault_explanations(motor_id, timestamp DESC)",
 )
 
 

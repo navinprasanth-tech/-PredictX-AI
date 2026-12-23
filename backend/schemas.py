@@ -165,6 +165,14 @@ VerificationStatus = Literal[
     "PROVISIONAL_BASELINE",
     "VERIFIED_HEALTHY_BASELINE",
     "BASELINE_NEEDS_REVIEW",
+    "CALIBRATION_FAILED",
+]
+
+BaselineState = Literal[
+    "NOT_CALIBRATED",
+    "CALIBRATING",
+    "BASELINE_READY",
+    "CALIBRATION_FAILED",
 ]
 
 
@@ -178,8 +186,12 @@ class MotorResponse(BaseModel):
     is_active: bool
     configuration: MotorConfigurationSchema
     calibration_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState = "NOT_CALIBRATED"
     verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
+    calibration_active: bool = False
+    rejected_sample_count: int = 0
+    last_rejection_reason: str | None = None
     baseline_updated_at: str | None = None
 
 
@@ -296,6 +308,10 @@ class FeatureReadingCreateRequest(BaseModel):
         default=None,
         description="Optional simulation metadata retained for display/audit only; NEVER passed to ML models.",
     )
+    confirm_healthy_baseline: bool = Field(
+        default=False,
+        description="Optional explicit healthy confirmation flag when calibrating this motor.",
+    )
 
     @field_validator("vib_rms", "vib_mean", "vib_std", "current_rms", "current_mean", "current_std", "rpm")
     @classmethod
@@ -309,6 +325,55 @@ class FeatureReadingCreateRequest(BaseModel):
         if val == TEMP_DISCONNECT_SENTINEL_C:
             raise ValueError("Temperature matches DS18B20 disconnect sentinel (-127 C)")
         return val
+
+
+class SensorQualityReportSchema(BaseModel):
+    """Per-reading intelligent sensor data quality evaluation summary."""
+
+    quality_event_id: str | None = None
+    motor_id: str
+    reading_id: str | None = None
+    timestamp: str
+    source: str = "SIMULATED"
+    overall_status: Literal["VALID", "WARNING", "INVALID", "STALE"]
+    quality_score: float
+    suitable_for_inference: bool
+    baseline_eligible: bool | None = None
+    detected_issues: list[str] = Field(default_factory=list)
+    sensor_results: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    explanation: str
+    score_formula: str | None = None
+
+
+class SensorQualityHistoryResponse(BaseModel):
+    """Recent sensor quality events and summary status counts for one motor."""
+
+    motor_id: str
+    total_events: int
+    status_counts: dict[str, int]
+    events: list[SensorQualityReportSchema]
+
+
+class FaultExplanationSchema(BaseModel):
+    """Model-specific AI Fault Explanation payload (Random Forest tree-path attributions)."""
+
+    explanation_id: str | None = None
+    reading_id: str | None = None
+    prediction_id: str | None = None
+    motor_id: str | None = None
+    timestamp: str | None = None
+    predicted_class: str
+    confidence: float
+    method: str
+    shap_available: bool = False
+    base_value: float
+    reconstructed_probability: float | None = None
+    feature_contributions: dict[str, float]
+    global_feature_importances: dict[str, float] = Field(default_factory=dict)
+    top_features: list[dict[str, Any]]
+    sensor_observations: list[str]
+    explanation_summary: str
+    recommended_next_action: str
 
 
 class ReadingAnalysisResponse(BaseModel):
@@ -328,6 +393,12 @@ class ReadingAnalysisResponse(BaseModel):
     anomaly_status: str
     anomaly_score: float | None = None
     baseline_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState | None = None
+    verification_status: VerificationStatus | None = None
+    baseline_sample_count: int | None = None
+    baseline_min_samples: int | None = None
+    baseline_sample_accepted: bool | None = None
+    baseline_rejection_reason: str | None = None
     health_index: float
     maintenance_score: int
     maintenance_advice: str
@@ -340,8 +411,12 @@ class ReadingAnalysisResponse(BaseModel):
     assigned_engineer: str = ""
     action_notes: str = ""
     workflow_updated_at: str | None = None
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
     safety_override_triggered: bool
     confirmation_count: int
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
 
 
 class BaselineSampleInput(BaseModel):
@@ -429,9 +504,13 @@ class BaselineResponse(BaseModel):
 
     motor_id: str
     calibration_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState = "NOT_CALIBRATED"
     verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
     min_samples: int
+    calibration_active: bool = False
+    rejected_sample_count: int = 0
+    last_rejection_reason: str | None = None
     updated_at: str | None = None
     verification_details: dict[str, Any] = Field(default_factory=dict)
     baseline_statistics: dict[str, Any]
@@ -461,12 +540,16 @@ class HistoricalRecordResponse(BaseModel):
     maintenance_recommendation: str
     safety_override_triggered: bool
     confirmation_count: int
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
     contributing_reasons: list[str]
     calibration_pending: bool
     workflow_status: Literal["NEW", "ACKNOWLEDGED", "UNDER_INSPECTION", "RESOLVED"] = "NEW"
     assigned_engineer: str = ""
     action_notes: str = ""
     workflow_updated_at: str | None = None
+    sensor_quality: SensorQualityReportSchema | None = None
+    fault_explanation: FaultExplanationSchema | None = None
 
 
 class LatestMotorReadingResponse(BaseModel):
@@ -494,8 +577,12 @@ class OverviewMotorSummary(BaseModel):
     name: str
     is_active: bool
     calibration_status: Literal["CALIBRATING", "READY"]
+    baseline_state: BaselineState = "NOT_CALIBRATED"
     verification_status: VerificationStatus = "NOT_CALIBRATED"
     sample_count: int
+    calibration_active: bool = False
+    rejected_sample_count: int = 0
+    last_rejection_reason: str | None = None
     latest_reading_id: str | None = None
     latest_timestamp: str | None = None
     latest_source: Literal["SIMULATED", "HARDWARE"] | None = None

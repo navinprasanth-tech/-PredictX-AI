@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from dashboard.api_client import APIClientError
+from dashboard.components.explain_quality import render_sensor_quality_section
 from dashboard.components.sidebar import render_sidebar
 from dashboard.components.status_indicators import (
     apply_industrial_theme,
@@ -128,6 +129,23 @@ def main() -> None:
             st.dataframe(pd.DataFrame(sensor_rows), width="stretch", hide_index=True)
         else:
             st.info("No registered motors to monitor.")
+
+        if motors:
+            st.markdown("### B. Motor Sensor Data Quality & Rejected-Reading Log")
+            q_mid = st.selectbox(
+                "Inspect Data Quality Events for Motor",
+                options=[str(m["motor_id"]) for m in motors],
+                key="sys_quality_motor_select",
+            )
+            try:
+                q_hist = client.get_motor_quality(q_mid, limit=30)
+                render_sensor_quality_section(
+                    (q_hist.get("events") or [None])[0],
+                    quality_history=q_hist,
+                    key_prefix="sys_qual",
+                )
+            except APIClientError as exc:
+                render_backend_error(exc, client.base_url)
 
         st.divider()
         st.markdown("### Planned ESP32-S3 Edge Sensor Architecture (Prototype Specification — Not Connected)")
