@@ -75,12 +75,7 @@ For detailed walkthroughs and complete technical documentation, see:
 
 | Name | Roll Number | Role |
 | :--- | :--- | :--- |
-| `Bala kamal G` | `7376252EE` | `[Add role]` |
-| `[Add team member 2 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 3 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 4 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 5 name]` | `[Add roll number]` | `[Add role]` |
-
+| `NAVIN PRASANTH M` | `7376252AD249` | `AI INTERGRATION AND ARCHITECTURE` |
 ---
 
 ## How to Run
