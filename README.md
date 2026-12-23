@@ -23,8 +23,10 @@ Every motor telemetry window follows a validated end-to-end data pipeline:
 - **Per-Motor Baseline Comparison & Isolation Forest:** Each motor maintains an independent healthy baseline (`Median`, `MAD`, and floored scale) separated cleanly into calibration readiness (`CALIBRATION_READY` / `PENDING_HEALTH_VERIFICATION`) and engineer-approved verification (`VERIFIED_HEALTHY_BASELINE`). Once ready, a shared `IsolationForest` scores baseline-normalized deviations to detect unfamiliar operating shifts.
 - **Safety Engine, Health Index & Risk Assessment:** Hard deterministic Safety Overrides immediately escalate overcurrent and overheat threshold breaches, while non-override classifier faults require three consecutive windows (`3/3`) to avoid chatter. An EMA-smoothed Health Index (`0–100`) and rule-based Risk Score (`LOW`, `MEDIUM`, `HIGH`) generate concrete maintenance recommendations.
 - **FastAPI Backend, SQLite Persistence & Streamlit UI:** FastAPI (`backend/`) handles validation, inference, and SQLite persistence (`data/predictx.db`), while Streamlit (`dashboard/`) renders an eight-page dark industrial command centre over HTTP (`Operations Overview`, `Motor Explorer`, `Health & Baseline`, `Alerts & Maintenance`, `Simulation Lab`, `Model Benchmark Lab`, `Motor Management & Passport`, and `System & Sensor Monitoring`).
+- - **Random Forest Fault Classification:** A shared, SHA-256 verified pretrained `RandomForestClassifier` (MIT-licensed model by Aishik Tokdar, trained upstream on 833 distinct benchtop motor vectors) classifies readings across five states (`NORMAL`, `OVERCURRENT`, `OVERHEAT`, `STOPPED`, `UNBALANCE`) alongside maximum ensemble class probability from `predict_proba()` and exact tree-path fault explanations (`rf_tree_path_decomposition`).
+- **FastAPI Backend, SQLite Persistence & Streamlit UI:** FastAPI (`backend/`, 18 `/api/v1` endpoints) handles Pydantic validation, inference, and SQLite persistence (`data/predictx.db`, 8 tables, 12 indexes, WAL mode), while Streamlit (`dashboard/`) renders a **12-page** dark industrial dashboard over HTTP across three navigation sections: *PredictX AI* (Live Monitor, Add Motor, Manual Test), *Research & Benchmarks* (Dataset & Model Insights, Model Benchmark Lab), and *Advanced Tools* (Operations Overview, Motor Explorer, Health & Baseline, Alerts & Maintenance, Motor Management & Passport, System & Sensor Monitoring, and Classic Simulation Lab).
 
-> **Scope Disclosure:** The current platform supports full synthetic multi-motor simulation, manual testing, backend API processing, SQLite persistence, and offline dataset benchmarking. Physical ESP32-S3 hardware and live sensors are planned at the HTTP API boundary and have **not** yet been connected.
+> **Scope Disclosure:** The current platform supports full synthetic multi-motor simulation (1,298 `SIMULATED` readings currently stored in `data/predictx.db`), manual testing, backend API processing, SQLite persistence, 99 automated `pytest` tests (22 modules), and strictly separate offline bearing benchmarks—CWRU (16 `.mat`, 23 features) and Paderborn (240 `.mat`, 77 features, 3 bearing specimens, CC BY-NC 4.0 non-commercial)—via `ml/benchmarks.py`, which never feed the live API. The planned Phase 3 physical test rig (4 motors, ESP32-S3, MPU6050, MLX90614, ACS37800, and Hall-effect RPM sensors) and API auth/TLS hardening have not yet been connected.  
 
 For detailed walkthroughs and complete technical documentation, see:
 - [Step-by-Step Project Guide](docs/guides/STEP_BY_STEP_GUIDE.md)
@@ -42,6 +44,9 @@ For detailed walkthroughs and complete technical documentation, see:
 6. **Health Monitoring, Risk Triage & Explainability:** Transparent EMA Health Index (`0–100` condition indicator—not Remaining Useful Life), Maintenance Score, rule-based Risk Score (`0–100` operational triage—not failure probability), and plain-English evidence panels.
 7. **Interactive Simulation Lab:** Single-window 8-feature testing (with scenario presets and `CUSTOM_MANUAL` detection) plus multi-window **Fault Scenario Replay** (`Current UTC` and explicitly tagged `Historical Replay` modes) without overwriting existing motor baselines.
 8. **Alert Workflows, Motor Passports & System Audits:** SQLite-persisted maintenance triage (`NEW` -> `ACKNOWLEDGED` -> `UNDER_INSPECTION` -> `RESOLVED`), three-mode Smart Motor Onboarding (`NEW_MOTOR`, `EXISTING_USED_MOTOR`, `UNKNOWN_CONDITION`), `SIMULATED` vs `HARDWARE` provenance tracking, and stale-data detection.
+9. 5. **Sensor Data Quality Gate, Safety Overrides & Confirmation:** Eight-check `SensorDataQualityMonitor` (missing, `NaN/Inf`, range/`-127.0 °C` sentinel, RMS consistency, spike, stuck, rate-of-change, duplicate, and stale/clock skew; 0–100 score; HTTP `422` rejections logged to `sensor_quality_events`), deterministic Safety Overrides (`OVERCURRENT >= 0.25 A`, `OVERHEAT >= 60.0 °C`—mitigating 0% grouped `OVERHEAT` recall in the RF audit), and three-window fault confirmation (3/3).
+10. **Health Monitoring, Risk Triage & Exact Explainability:** Transparent EMA Health Index (0–100 condition indicator—not Remaining Useful Life), Maintenance Score, rule-based Risk Score (0–100 operational triage—not failure probability), and exact RF tree-path decomposition across all 100 trees (kept separate from rule-based sensor observations; `shap` not installed).
+11. **Live Monitor, Manual Test & Classic Simulation Lab:** Tick-by-tick **Live Monitor** streaming (`@st.fragment(run_every=1.5)`), standalone **Manual Test** 8-feature form, and **Classic Simulation Lab** presets (`CUSTOM_MANUAL` detection + Current UTC / Historical Replay modes) without overwriting existing motor baselines.
 
 ---
 
@@ -75,12 +80,7 @@ For detailed walkthroughs and complete technical documentation, see:
 
 | Name | Roll Number | Role |
 | :--- | :--- | :--- |
-| `[Add team member 1 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 2 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 3 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 4 name]` | `[Add roll number]` | `[Add role]` |
-| `[Add team member 5 name]` | `[Add roll number]` | `[Add role]` |
-
+| `NAVIN PRASANTH M` | `7376252AD249` | `AI INTERGRATION AND ARCHITECTURE` |
 ---
 
 ## How to Run
@@ -131,3 +131,12 @@ Open the local URL shown in Terminal 2 in your browser (configured in `.streamli
 Verify backend readiness and explore endpoints at:
 
 `http://127.0.0.1:8000/docs`
+
+**Step 8 — Health check & automated tests (optional)**
+Verify backend readiness at:
+http://127.0.0.1:8000/api/v1/health
+
+Run the full automated test suite (22 modules, 99 collected tests):
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v
+```
